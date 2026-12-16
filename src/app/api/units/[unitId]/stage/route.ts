@@ -3,6 +3,7 @@ import { eq } from "drizzle-orm";
 import { getDb } from "@/db";
 import { courses, units, lexiconTerms } from "@/db/schema";
 import {
+  extractAiKeyOverrides,
   generatePimsleurData,
   generateStage1Data,
   generateStage2Data,
@@ -71,7 +72,7 @@ export async function POST(
             .from(lexiconTerms)
             .where(eq(lexiconTerms.courseId, course.id));
 
-    const apiKeyOverride = request.headers.get("x-openai-key");
+    const apiKeyOverride = extractAiKeyOverrides(request);
 
     if (stage === "stage1") {
       const data = await generateStage1Data({

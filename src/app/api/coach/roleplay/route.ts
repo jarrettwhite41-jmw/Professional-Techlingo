@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { getDb } from "@/db";
-import { generateRoleplayTurn } from "@/lib/ai";
+import { extractAiKeyOverrides, generateRoleplayTurn } from "@/lib/ai";
 import { getOrCreateProfile } from "@/lib/srs";
 import type { RoleplayTurn } from "@/lib/types";
 
@@ -37,7 +37,7 @@ export async function POST(request: Request) {
       proModelResponse: body.proModelResponse || "",
       history: body.history || [],
       userMessage: body.userMessage.trim(),
-      apiKeyOverride: request.headers.get("x-openai-key"),
+      apiKeyOverride: extractAiKeyOverrides(request),
       preferredModel: profile.preferredModel,
     });
 

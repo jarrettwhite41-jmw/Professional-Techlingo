@@ -1,16 +1,21 @@
 import { NextResponse } from "next/server";
-import { getOpenAiClient } from "@/lib/ai";
+import {
+  extractAiKeyOverrides,
+  resolveAiBackend,
+  transcribeAudioWithGemini,
+} from "@/lib/ai";
 
 export async function POST(request: Request) {
   try {
-    const client = getOpenAiClient(request.headers.get("x-openai-key"));
-    if (!client) {
+    const backend = resolveAiBackend(extractAiKeyOverrides(request));
+    if (!backend) {
       return NextResponse.json(
         {
           fallback: "web_speech",
-          error: "OpenAI API key not configured; use browser speech recognition.",
+          error:
+            "No Gemini or OpenAI API key configured; use browser speech recognition or type your answer.",
         },
-        { status: 501 }
+        { status: 200 }
       );
     }
 
@@ -23,13 +28,23 @@ export async function POST(request: Request) {
       );
     }
 
-    const transcription = await client.audio.transcriptions.create({
+    if (backend.provider === "gemini") {
+      const buffer = Buffer.from(await audio.arrayBuffer());
+      const text = await transcribeAudioWithGemini(
+        buffer,
+        audio.type || "audio/webm",
+        backend.apiKey
+      );
+      return NextResponse.json({ text, provider: "gemini" });
+    }
+
+    const transcription = await backend.client.audio.transcriptions.create({
       file: audio,
       model: "whisper-1",
       language: "en",
     });
 
-    return NextResponse.json({ text: transcription.text });
+    return NextResponse.json({ text: transcription.text, provider: "openai" });
   } catch (error) {
     console.error("POST /api/audio/stt error:", error);
     return NextResponse.json(

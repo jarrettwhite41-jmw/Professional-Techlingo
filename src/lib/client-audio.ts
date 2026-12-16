@@ -2,21 +2,37 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 
-const BYOK_STORAGE_KEY = "techlingo_openai_key";
+const BYOK_OPENAI_KEY = "techlingo_openai_key";
+const BYOK_GEMINI_KEY = "techlingo_gemini_key";
 const VOICE_STORAGE_KEY = "techlingo_tts_voice";
 
 export function getSavedOpenAiKey(): string {
   if (typeof window === "undefined") return "";
-  return window.localStorage.getItem(BYOK_STORAGE_KEY) || "";
+  return window.localStorage.getItem(BYOK_OPENAI_KEY) || "";
 }
 
 export function setSavedOpenAiKey(key: string): void {
   if (typeof window === "undefined") return;
   const trimmed = key.trim();
   if (trimmed) {
-    window.localStorage.setItem(BYOK_STORAGE_KEY, trimmed);
+    window.localStorage.setItem(BYOK_OPENAI_KEY, trimmed);
   } else {
-    window.localStorage.removeItem(BYOK_STORAGE_KEY);
+    window.localStorage.removeItem(BYOK_OPENAI_KEY);
+  }
+}
+
+export function getSavedGeminiKey(): string {
+  if (typeof window === "undefined") return "";
+  return window.localStorage.getItem(BYOK_GEMINI_KEY) || "";
+}
+
+export function setSavedGeminiKey(key: string): void {
+  if (typeof window === "undefined") return;
+  const trimmed = key.trim();
+  if (trimmed) {
+    window.localStorage.setItem(BYOK_GEMINI_KEY, trimmed);
+  } else {
+    window.localStorage.removeItem(BYOK_GEMINI_KEY);
   }
 }
 
@@ -35,9 +51,13 @@ export async function apiFetch(
   init: RequestInit = {}
 ): Promise<Response> {
   const headers = new Headers(init.headers);
-  const key = getSavedOpenAiKey();
-  if (key && !headers.has("x-openai-key")) {
-    headers.set("x-openai-key", key);
+  const geminiKey = getSavedGeminiKey();
+  if (geminiKey && !headers.has("x-gemini-key")) {
+    headers.set("x-gemini-key", geminiKey);
+  }
+  const openaiKey = getSavedOpenAiKey();
+  if (openaiKey && !headers.has("x-openai-key")) {
+    headers.set("x-openai-key", openaiKey);
   }
   return fetch(input, { ...init, headers });
 }

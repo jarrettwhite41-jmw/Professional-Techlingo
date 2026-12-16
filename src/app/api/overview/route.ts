@@ -9,7 +9,7 @@ import {
   practiceSessions,
 } from "@/db/schema";
 import { getOrCreateProfile } from "@/lib/srs";
-import { resolveOpenAiApiKey } from "@/lib/ai";
+import { extractAiKeyOverrides, getAiStatus } from "@/lib/ai";
 
 export async function GET(request: Request) {
   try {
@@ -70,9 +70,7 @@ export async function GET(request: Request) {
       };
     });
 
-    const hasOpenAiKey = Boolean(
-      resolveOpenAiApiKey(request.headers.get("x-openai-key"))
-    );
+    const aiStatus = getAiStatus(extractAiKeyOverrides(request));
 
     return NextResponse.json({
       profile,
@@ -85,8 +83,11 @@ export async function GET(request: Request) {
       },
       recentSessions,
       environment: {
-        hasOpenAiKey,
-        hasServerOpenAiKey: Boolean(process.env.OPENAI_API_KEY?.trim()),
+        activeProvider: aiStatus.activeProvider,
+        hasAiKey: aiStatus.hasAiKey,
+        hasOpenAiKey: aiStatus.hasAiKey,
+        hasServerGeminiKey: aiStatus.hasServerGeminiKey,
+        hasServerOpenAiKey: aiStatus.hasServerOpenAiKey,
         isRemotePostgres: isUsingRemotePostgres(),
         passcodeEnabled: Boolean(process.env.APP_PASSWORD?.trim()),
       },

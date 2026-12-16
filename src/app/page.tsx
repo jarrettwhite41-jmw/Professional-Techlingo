@@ -205,9 +205,10 @@ export default function HomePage() {
             <div className="flex items-center gap-2.5 text-[var(--text-secondary)]">
               <Sparkles className="w-4 h-4 text-amber-500 shrink-0" />
               <span>
-                Running with built-in starter curriculum &amp; browser Web Speech audio. Add an{" "}
+                Running with built-in starter curriculum &amp; browser Web Speech audio. Add a{" "}
+                <strong className="text-[var(--text-primary)]">Gemini</strong> or{" "}
                 <strong className="text-[var(--text-primary)]">OpenAI API key</strong> in
-                Settings for custom LLM-authored courses, Whisper STT, and studio TTS.
+                Settings (or Vercel env vars) for custom AI-authored courses and coaching.
               </span>
             </div>
             <Link

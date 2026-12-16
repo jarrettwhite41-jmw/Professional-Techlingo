@@ -31,35 +31,217 @@ export interface GeneratedSyllabus {
   }>;
 }
 
-export function resolveOpenAiApiKey(headerOverride?: string | null): string | null {
-  const fromHeader = headerOverride?.trim();
-  if (fromHeader && fromHeader.length > 10) return fromHeader;
+export interface AiKeyOverrides {
+  openaiKey?: string | null;
+  geminiKey?: string | null;
+}
+
+export type AiBackend =
+  | { provider: "gemini"; apiKey: string }
+  | { provider: "openai"; client: OpenAI; apiKey: string };
+
+export function extractAiKeyOverrides(request: Request): AiKeyOverrides {
+  return {
+    openaiKey: request.headers.get("x-openai-key"),
+    geminiKey: request.headers.get("x-gemini-key"),
+  };
+}
+
+export function resolveOpenAiApiKey(
+  override?: AiKeyOverrides | string | null
+): string | null {
+  const raw =
+    typeof override === "string" ? override : override?.openaiKey ?? null;
+  const fromHeader = raw?.trim();
+  if (fromHeader && fromHeader.length > 10 && !fromHeader.startsWith("AIza")) {
+    return fromHeader;
+  }
   const fromEnv = process.env.OPENAI_API_KEY?.trim();
   if (fromEnv && fromEnv.length > 10) return fromEnv;
   return null;
 }
 
-export function getOpenAiClient(headerOverride?: string | null): OpenAI | null {
-  const apiKey = resolveOpenAiApiKey(headerOverride);
+export function resolveGeminiApiKey(
+  override?: AiKeyOverrides | string | null
+): string | null {
+  const rawGemini =
+    typeof override === "string"
+      ? override.trim().startsWith("AIza")
+        ? override
+        : null
+      : override?.geminiKey ||
+        (override?.openaiKey?.trim().startsWith("AIza")
+          ? override.openaiKey
+          : null);
+
+  const fromHeader = rawGemini?.trim();
+  if (fromHeader && fromHeader.length > 10) return fromHeader;
+  const fromEnv = process.env.GEMINI_API_KEY?.trim();
+  if (fromEnv && fromEnv.length > 10) return fromEnv;
+  return null;
+}
+
+export function getOpenAiClient(
+  override?: AiKeyOverrides | string | null
+): OpenAI | null {
+  const apiKey = resolveOpenAiApiKey(override);
   if (!apiKey) return null;
   return new OpenAI({ apiKey });
 }
 
+export function resolveAiBackend(
+  override?: AiKeyOverrides | string | null,
+  preferredModel?: string | null
+): AiBackend | null {
+  const geminiKey = resolveGeminiApiKey(override);
+  const openaiKey = resolveOpenAiApiKey(override);
+
+  const wantsOpenAi = Boolean(preferredModel?.startsWith("gpt-"));
+  const wantsGemini = Boolean(preferredModel?.startsWith("gemini-"));
+
+  // Honor explicit header overrides first
+  const headerGemini =
+    typeof override === "object" && override?.geminiKey?.trim();
+  const headerOpenAi =
+    typeof override === "object" &&
+    override?.openaiKey?.trim() &&
+    !override.openaiKey.trim().startsWith("AIza");
+
+  if (headerGemini && geminiKey) {
+    return { provider: "gemini", apiKey: geminiKey };
+  }
+  if (headerOpenAi && openaiKey) {
+    return {
+      provider: "openai",
+      client: new OpenAI({ apiKey: openaiKey }),
+      apiKey: openaiKey,
+    };
+  }
+
+  if (wantsGemini && geminiKey) {
+    return { provider: "gemini", apiKey: geminiKey };
+  }
+  if (wantsOpenAi && openaiKey) {
+    return {
+      provider: "openai",
+      client: new OpenAI({ apiKey: openaiKey }),
+      apiKey: openaiKey,
+    };
+  }
+
+  if (geminiKey) {
+    return { provider: "gemini", apiKey: geminiKey };
+  }
+  if (openaiKey) {
+    return {
+      provider: "openai",
+      client: new OpenAI({ apiKey: openaiKey }),
+      apiKey: openaiKey,
+    };
+  }
+  return null;
+}
+
+export function getAiStatus(override?: AiKeyOverrides | string | null) {
+  const backend = resolveAiBackend(override);
+  return {
+    activeProvider: backend?.provider ?? ("fallback" as const),
+    hasAiKey: Boolean(backend),
+    hasServerGeminiKey: Boolean(process.env.GEMINI_API_KEY?.trim()),
+    hasServerOpenAiKey: Boolean(process.env.OPENAI_API_KEY?.trim()),
+  };
+}
+
 function getFastModel(override?: string | null): string {
-  return override || process.env.OPENAI_MODEL_FAST || "gpt-4o-mini";
+  return override || process.env.GEMINI_MODEL || process.env.OPENAI_MODEL_FAST || "gemini-2.5-flash";
 }
 
 function getCoachModel(override?: string | null): string {
-  return override || process.env.OPENAI_MODEL_COACH || "gpt-4o-mini";
+  return override || process.env.GEMINI_MODEL || process.env.OPENAI_MODEL_COACH || "gemini-2.5-flash";
+}
+
+function resolveProviderModel(
+  provider: "gemini" | "openai",
+  modelHint: string
+): string {
+  const isProTier =
+    modelHint.includes("pro") || modelHint === "gpt-4o";
+  if (provider === "gemini") {
+    if (modelHint.startsWith("gemini-")) return modelHint;
+    return isProTier
+      ? "gemini-2.5-pro"
+      : process.env.GEMINI_MODEL || "gemini-2.5-flash";
+  }
+  if (modelHint.startsWith("gpt-")) return modelHint;
+  return isProTier
+    ? "gpt-4o"
+    : process.env.OPENAI_MODEL_FAST || "gpt-4o-mini";
+}
+
+function parseJsonClean<T>(raw: string): T {
+  const trimmed = raw
+    .trim()
+    .replace(/^```(?:json)?\s*/i, "")
+    .replace(/\s*```$/i, "")
+    .trim();
+  return JSON.parse(trimmed) as T;
 }
 
 async function callJsonModel<T>(
-  client: OpenAI,
-  model: string,
+  backend: AiBackend,
+  modelHint: string,
   systemPrompt: string,
   userPrompt: string
 ): Promise<T> {
-  const completion = await client.chat.completions.create({
+  const model = resolveProviderModel(backend.provider, modelHint);
+
+  if (backend.provider === "gemini") {
+    const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
+      model
+    )}:generateContent?key=${encodeURIComponent(backend.apiKey)}`;
+
+    const res = await fetch(endpoint, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        systemInstruction: {
+          parts: [{ text: systemPrompt }],
+        },
+        contents: [
+          {
+            role: "user",
+            parts: [{ text: userPrompt }],
+          },
+        ],
+        generationConfig: {
+          temperature: 0.4,
+          responseMimeType: "application/json",
+        },
+      }),
+    });
+
+    if (!res.ok) {
+      const errBody = await res.text().catch(() => "");
+      throw new Error(
+        `Gemini API error (${res.status}): ${errBody.slice(0, 240)}`
+      );
+    }
+
+    const data = (await res.json()) as {
+      candidates?: Array<{
+        content?: { parts?: Array<{ text?: string }> };
+      }>;
+    };
+    const text =
+      data.candidates?.[0]?.content?.parts?.map((p) => p.text || "").join("") ||
+      "";
+    if (!text.trim()) {
+      throw new Error("Gemini returned an empty JSON response.");
+    }
+    return parseJsonClean<T>(text);
+  }
+
+  const completion = await backend.client.chat.completions.create({
     model,
     response_format: { type: "json_object" },
     temperature: 0.4,
@@ -73,7 +255,59 @@ async function callJsonModel<T>(
   if (!content) {
     throw new Error("OpenAI returned an empty JSON response.");
   }
-  return JSON.parse(content) as T;
+  return parseJsonClean<T>(content);
+}
+
+export async function transcribeAudioWithGemini(
+  buffer: Buffer,
+  mimeType: string,
+  apiKey: string
+): Promise<string> {
+  const model = process.env.GEMINI_MODEL || "gemini-2.5-flash";
+  const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
+    model
+  )}:generateContent?key=${encodeURIComponent(apiKey)}`;
+
+  const res = await fetch(endpoint, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      contents: [
+        {
+          role: "user",
+          parts: [
+            {
+              text: "Transcribe the spoken English audio accurately into clean plain text. Output only the transcript with no extra commentary.",
+            },
+            {
+              inlineData: {
+                mimeType: mimeType || "audio/webm",
+                data: buffer.toString("base64"),
+              },
+            },
+          ],
+        },
+      ],
+      generationConfig: { temperature: 0 },
+    }),
+  });
+
+  if (!res.ok) {
+    const errBody = await res.text().catch(() => "");
+    throw new Error(
+      `Gemini transcription failed (${res.status}): ${errBody.slice(0, 200)}`
+    );
+  }
+
+  const data = (await res.json()) as {
+    candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
+  };
+  return (
+    data.candidates?.[0]?.content?.parts
+      ?.map((p) => p.text || "")
+      .join("")
+      .trim() || ""
+  );
 }
 
 /**
@@ -85,10 +319,10 @@ export async function generateCourseSyllabus(params: {
   requestedTitle?: string;
   targetPersona: string;
   targetAudience: string;
-  apiKeyOverride?: string | null;
+  apiKeyOverride?: AiKeyOverrides | string | null;
   preferredModel?: string | null;
 }): Promise<{ syllabus: GeneratedSyllabus; usedAi: boolean }> {
-  const client = getOpenAiClient(params.apiKeyOverride);
+  const client = resolveAiBackend(params.apiKeyOverride, params.preferredModel);
   const sampleText = params.combinedText.slice(0, 28000);
 
   if (client) {
@@ -165,10 +399,10 @@ export async function generateStage1Data(params: {
     laymanEquivalent: string;
     technicalDefinition: string;
   }>;
-  apiKeyOverride?: string | null;
+  apiKeyOverride?: AiKeyOverrides | string | null;
   preferredModel?: string | null;
 }): Promise<Stage1Data> {
-  const client = getOpenAiClient(params.apiKeyOverride);
+  const client = resolveAiBackend(params.apiKeyOverride, params.preferredModel);
 
   if (client) {
     const systemPrompt = `You design Stage 1 ("Layman Intuition") lessons for Professional-Techlingo.
@@ -300,10 +534,10 @@ export async function generateStage2Data(params: {
     technicalDefinition: string;
     proUsageExample: string;
   }>;
-  apiKeyOverride?: string | null;
+  apiKeyOverride?: AiKeyOverrides | string | null;
   preferredModel?: string | null;
 }): Promise<Stage2Data> {
-  const client = getOpenAiClient(params.apiKeyOverride);
+  const client = resolveAiBackend(params.apiKeyOverride, params.preferredModel);
 
   if (client) {
     const systemPrompt = `You design Stage 2 ("Technical Precision & Register Upgrade") lessons for Professional-Techlingo.
@@ -437,10 +671,10 @@ export async function generateStage3Data(params: {
   technicalGoal: string;
   sourceExcerpt: string;
   lexiconTerms: Array<{ term: string; technicalDefinition: string }>;
-  apiKeyOverride?: string | null;
+  apiKeyOverride?: AiKeyOverrides | string | null;
   preferredModel?: string | null;
 }): Promise<Stage3Data> {
-  const client = getOpenAiClient(params.apiKeyOverride);
+  const client = resolveAiBackend(params.apiKeyOverride, params.preferredModel);
 
   if (client) {
     const systemPrompt = `You design Stage 3 ("Professional Dialogue & Scenarios") roleplay simulations for Professional-Techlingo.
@@ -504,10 +738,10 @@ export async function generatePimsleurData(params: {
     laymanEquivalent: string;
     proUsageExample: string;
   }>;
-  apiKeyOverride?: string | null;
+  apiKeyOverride?: AiKeyOverrides | string | null;
   preferredModel?: string | null;
 }): Promise<PimsleurData> {
-  const client = getOpenAiClient(params.apiKeyOverride);
+  const client = resolveAiBackend(params.apiKeyOverride, params.preferredModel);
 
   if (client) {
     const systemPrompt = `You design hands-free Pimsleur-style graduated audio fluency sessions for Professional-Techlingo.
@@ -589,10 +823,10 @@ export async function evaluateResponse(params: {
   sampleProAnswer: string;
   targetPersona: string;
   targetAudience: string;
-  apiKeyOverride?: string | null;
+  apiKeyOverride?: AiKeyOverrides | string | null;
   preferredModel?: string | null;
 }): Promise<CoachingEvaluation> {
-  const client = getOpenAiClient(params.apiKeyOverride);
+  const client = resolveAiBackend(params.apiKeyOverride, params.preferredModel);
 
   if (client) {
     const systemPrompt = `You are an elite Executive & Technical Communication Coach for Professional-Techlingo.
@@ -655,7 +889,7 @@ export async function generateRoleplayTurn(params: {
   proModelResponse: string;
   history: RoleplayTurn[];
   userMessage: string;
-  apiKeyOverride?: string | null;
+  apiKeyOverride?: AiKeyOverrides | string | null;
   preferredModel?: string | null;
 }): Promise<{
   coaching: CoachingEvaluation;
@@ -665,7 +899,7 @@ export async function generateRoleplayTurn(params: {
   const userTurnCount =
     params.history.filter((t) => t.role === "user").length + 1;
   const shouldWrapUp = userTurnCount >= 3;
-  const client = getOpenAiClient(params.apiKeyOverride);
+  const client = resolveAiBackend(params.apiKeyOverride, params.preferredModel);
 
   if (client) {
     const systemPrompt = `You play TWO roles simultaneously for Professional-Techlingo's Stage 3 Roleplay:

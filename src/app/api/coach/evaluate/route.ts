@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { getDb } from "@/db";
-import { evaluateResponse } from "@/lib/ai";
+import { evaluateResponse, extractAiKeyOverrides } from "@/lib/ai";
 import { getOrCreateProfile } from "@/lib/srs";
 
 export async function POST(request: Request) {
@@ -32,7 +32,7 @@ export async function POST(request: Request) {
       sampleProAnswer: body.sampleProAnswer || "",
       targetPersona: body.targetPersona || "Senior Technical Practitioner",
       targetAudience: body.targetAudience || "Engineering Peers & Leadership",
-      apiKeyOverride: request.headers.get("x-openai-key"),
+      apiKeyOverride: extractAiKeyOverrides(request),
       preferredModel: profile.preferredModel,
     });
 

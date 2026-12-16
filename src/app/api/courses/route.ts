@@ -9,7 +9,7 @@ import {
   extractFromYouTube,
   type ExtractedSource,
 } from "@/lib/ingestion";
-import { generateCourseSyllabus } from "@/lib/ai";
+import { extractAiKeyOverrides, generateCourseSyllabus } from "@/lib/ai";
 import { getOrCreateProfile } from "@/lib/srs";
 
 export async function GET() {
@@ -117,7 +117,7 @@ export async function POST(request: Request) {
       requestedTitle,
       targetPersona,
       targetAudience,
-      apiKeyOverride: request.headers.get("x-openai-key"),
+      apiKeyOverride: extractAiKeyOverrides(request),
       preferredModel: profile.preferredModel,
     });
 

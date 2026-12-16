@@ -15,7 +15,9 @@ import {
 import { AppShell, type ProfileSummary } from "@/components/AppShell";
 import {
   apiFetch,
+  getSavedGeminiKey,
   getSavedOpenAiKey,
+  setSavedGeminiKey,
   setSavedOpenAiKey,
   setSavedVoice,
   speakText,
@@ -34,7 +36,9 @@ export default function SettingsPage() {
   const router = useRouter();
   const [profile, setProfile] = useState<ProfileSummary | null>(null);
   const [envInfo, setEnvInfo] = useState<{
-    hasOpenAiKey: boolean;
+    activeProvider: "gemini" | "openai" | "fallback";
+    hasAiKey: boolean;
+    hasServerGeminiKey: boolean;
     hasServerOpenAiKey: boolean;
     isRemotePostgres: boolean;
     passcodeEnabled: boolean;
@@ -44,19 +48,23 @@ export default function SettingsPage() {
   const [dailyXpGoal, setDailyXpGoal] = useState(50);
   const [heartsEnabled, setHeartsEnabled] = useState(true);
   const [ttsVoice, setTtsVoice] = useState("alloy");
-  const [preferredModel, setPreferredModel] = useState("gpt-4o-mini");
-  const [byokKey, setByokKey] = useState("");
+  const [preferredModel, setPreferredModel] = useState("gemini-2.5-flash");
+  const [geminiByokKey, setGeminiByokKey] = useState("");
+  const [openaiByokKey, setOpenaiByokKey] = useState("");
   const [savedNotice, setSavedNotice] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
 
   const loadSettings = useCallback(async () => {
     const res = await apiFetch("/api/overview", { cache: "no-store" });
-    setByokKey(getSavedOpenAiKey());
+    setGeminiByokKey(getSavedGeminiKey());
+    setOpenaiByokKey(getSavedOpenAiKey());
     if (!res.ok) return;
     const json = (await res.json()) as {
       profile: ProfileSummary;
       environment: {
-        hasOpenAiKey: boolean;
+        activeProvider: "gemini" | "openai" | "fallback";
+        hasAiKey: boolean;
+        hasServerGeminiKey: boolean;
         hasServerOpenAiKey: boolean;
         isRemotePostgres: boolean;
         passcodeEnabled: boolean;
@@ -87,7 +95,8 @@ export default function SettingsPage() {
     setSaving(true);
     setSavedNotice(null);
     try {
-      setSavedOpenAiKey(byokKey);
+      setSavedGeminiKey(geminiByokKey);
+      setSavedOpenAiKey(openaiByokKey);
       setSavedVoice(ttsVoice);
 
       const res = await apiFetch("/api/profile", {
@@ -134,8 +143,8 @@ export default function SettingsPage() {
             Studio Settings
           </h1>
           <p className="text-sm text-[var(--text-secondary)] mt-1">
-            Configure daily fluency targets, Strict Mode hearts, OpenAI audio
-            voices, and optional browser API key overrides.
+            Configure daily fluency targets, Strict Mode hearts, Gemini or OpenAI
+            coaching models, and voice playback.
           </p>
         </div>
 
@@ -222,14 +231,24 @@ export default function SettingsPage() {
 
         {/* AI & Voice Engine */}
         <section className="studio-card rounded-2xl p-6 space-y-5">
-          <div className="flex items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <h2 className="text-base font-bold tracking-tight flex items-center gap-2">
               <KeyRound className="w-4 h-4 text-[var(--accent-emerald)]" />
-              OpenAI &amp; Voice Engine
+              AI Provider &amp; Voice Engine (Gemini or OpenAI)
             </h2>
-            {envInfo?.hasServerOpenAiKey && (
-              <span className="text-[11px] font-semibold px-2.5 py-1 rounded-lg bg-[var(--accent-emerald-soft)] text-[var(--accent-emerald)]">
-                Server Key Active
+            {envInfo && (
+              <span
+                className={`text-[11px] font-semibold px-2.5 py-1 rounded-lg ${
+                  envInfo.activeProvider === "fallback"
+                    ? "bg-amber-500/15 text-amber-700 dark:text-amber-300"
+                    : "bg-[var(--accent-emerald-soft)] text-[var(--accent-emerald)]"
+                }`}
+              >
+                {envInfo.activeProvider === "gemini"
+                  ? "Gemini Active"
+                  : envInfo.activeProvider === "openai"
+                    ? "OpenAI Active"
+                    : "Fallback Mode (No Key Yet)"}
               </span>
             )}
           </div>
@@ -237,10 +256,38 @@ export default function SettingsPage() {
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div>
               <label
+                htmlFor="settings-model"
+                className="block text-xs font-semibold text-[var(--text-secondary)] mb-1.5"
+              >
+                Preferred AI Model
+              </label>
+              <select
+                id="settings-model"
+                value={preferredModel}
+                onChange={(e) => setPreferredModel(e.target.value)}
+                className="w-full px-3 py-2.5 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-hairline)] text-sm font-mono"
+              >
+                <option value="gemini-2.5-flash">
+                  gemini-2.5-flash (Google — Fast &amp; Free Tier)
+                </option>
+                <option value="gemini-2.5-pro">
+                  gemini-2.5-pro (Google — Deep Coaching)
+                </option>
+                <option value="gpt-4o-mini">
+                  gpt-4o-mini (OpenAI — Fast &amp; Low-Cost)
+                </option>
+                <option value="gpt-4o">
+                  gpt-4o (OpenAI — Deep Executive Nuance)
+                </option>
+              </select>
+            </div>
+
+            <div>
+              <label
                 htmlFor="settings-voice"
                 className="block text-xs font-semibold text-[var(--text-secondary)] mb-1.5"
               >
-                Pimsleur &amp; Coach Voice (OpenAI TTS)
+                Spoken Audio Voice (OpenAI TTS / Web Speech)
               </label>
               <div className="flex gap-2">
                 <select
@@ -270,51 +317,58 @@ export default function SettingsPage() {
                 </button>
               </div>
             </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <div>
+              <label
+                htmlFor="settings-byok-gemini"
+                className="block text-xs font-semibold text-[var(--text-secondary)] mb-1.5"
+              >
+                Optional Browser Gemini API Key
+              </label>
+              <input
+                id="settings-byok-gemini"
+                type="password"
+                value={geminiByokKey}
+                onChange={(e) => setGeminiByokKey(e.target.value)}
+                placeholder={
+                  envInfo?.hasServerGeminiKey
+                    ? "Server GEMINI_API_KEY active"
+                    : "AIza... (stored only in browser)"
+                }
+                className="w-full px-3.5 py-2.5 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-hairline)] font-mono text-sm"
+              />
+            </div>
 
             <div>
               <label
-                htmlFor="settings-model"
+                htmlFor="settings-byok"
                 className="block text-xs font-semibold text-[var(--text-secondary)] mb-1.5"
               >
-                Coaching Model
+                Optional Browser OpenAI API Key
               </label>
-              <select
-                id="settings-model"
-                value={preferredModel}
-                onChange={(e) => setPreferredModel(e.target.value)}
-                className="w-full px-3 py-2.5 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-hairline)] text-sm font-mono"
-              >
-                <option value="gpt-4o-mini">gpt-4o-mini (Fast &amp; Low-Cost)</option>
-                <option value="gpt-4o">gpt-4o (Deep Executive Nuance)</option>
-              </select>
+              <input
+                id="settings-byok"
+                type="password"
+                value={openaiByokKey}
+                onChange={(e) => setOpenaiByokKey(e.target.value)}
+                placeholder={
+                  envInfo?.hasServerOpenAiKey
+                    ? "Server OPENAI_API_KEY active"
+                    : "sk-... (optional, enables OpenAI TTS)"
+                }
+                className="w-full px-3.5 py-2.5 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-hairline)] font-mono text-sm"
+              />
             </div>
           </div>
 
-          <div>
-            <label
-              htmlFor="settings-byok"
-              className="block text-xs font-semibold text-[var(--text-secondary)] mb-1.5"
-            >
-              Optional Browser BYOK OpenAI Key Override
-            </label>
-            <input
-              id="settings-byok"
-              type="password"
-              value={byokKey}
-              onChange={(e) => setByokKey(e.target.value)}
-              placeholder={
-                envInfo?.hasServerOpenAiKey
-                  ? "Using server OPENAI_API_KEY (leave blank unless overriding)"
-                  : "sk-... (stored only in your browser localStorage)"
-              }
-              className="w-full px-3.5 py-2.5 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-hairline)] font-mono text-sm"
-            />
-            <p className="text-[11px] text-[var(--text-muted)] mt-1.5">
-              In production on Vercel, set <code>OPENAI_API_KEY</code> in
-              environment variables so you never need to enter a key in the
-              browser.
-            </p>
-          </div>
+          <p className="text-[11px] text-[var(--text-muted)]">
+            On Vercel, set <code>GEMINI_API_KEY</code> (from Google AI Studio) or{" "}
+            <code>OPENAI_API_KEY</code> in Project Settings → Environment
+            Variables. With Gemini, speech-to-text uses native Gemini audio
+            transcription and speech playback uses crisp browser Web Speech voices.
+          </p>
         </section>
 
         {/* Infrastructure & Security Status */}
