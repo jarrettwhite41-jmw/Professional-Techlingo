@@ -47,13 +47,17 @@ export function extractAiKeyOverrides(request: Request): AiKeyOverrides {
   };
 }
 
+function isGeminiKeyPrefix(key: string): boolean {
+  return key.startsWith("AIza") || key.startsWith("AQ.");
+}
+
 export function resolveOpenAiApiKey(
   override?: AiKeyOverrides | string | null
 ): string | null {
   const raw =
     typeof override === "string" ? override : override?.openaiKey ?? null;
   const fromHeader = raw?.trim();
-  if (fromHeader && fromHeader.length > 10 && !fromHeader.startsWith("AIza")) {
+  if (fromHeader && fromHeader.length > 10 && !isGeminiKeyPrefix(fromHeader)) {
     return fromHeader;
   }
   const fromEnv = process.env.OPENAI_API_KEY?.trim();
@@ -66,11 +70,11 @@ export function resolveGeminiApiKey(
 ): string | null {
   const rawGemini =
     typeof override === "string"
-      ? override.trim().startsWith("AIza")
+      ? isGeminiKeyPrefix(override.trim())
         ? override
         : null
       : override?.geminiKey ||
-        (override?.openaiKey?.trim().startsWith("AIza")
+        (override?.openaiKey && isGeminiKeyPrefix(override.openaiKey.trim())
           ? override.openaiKey
           : null);
 
@@ -105,7 +109,7 @@ export function resolveAiBackend(
   const headerOpenAi =
     typeof override === "object" &&
     override?.openaiKey?.trim() &&
-    !override.openaiKey.trim().startsWith("AIza");
+    !isGeminiKeyPrefix(override.openaiKey.trim());
 
   if (headerGemini && geminiKey) {
     return { provider: "gemini", apiKey: geminiKey };
@@ -187,6 +191,82 @@ function parseJsonClean<T>(raw: string): T {
   return JSON.parse(trimmed) as T;
 }
 
+const geminiSurfaceCache = new Map<string, "studio" | "vertex">();
+
+function buildGeminiUrl(surface: "studio" | "vertex", model: string): string {
+  if (surface === "vertex") {
+    return `https://aiplatform.googleapis.com/v1/publishers/google/models/${encodeURIComponent(
+      model
+    )}:generateContent`;
+  }
+  return `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
+    model
+  )}:generateContent`;
+}
+
+async function fetchGeminiGenerateContent(
+  apiKey: string,
+  model: string,
+  payload: Record<string, unknown>
+): Promise<{
+  candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
+}> {
+  const cacheKey = apiKey.slice(0, 16);
+  const preferred: "studio" | "vertex" =
+    geminiSurfaceCache.get(cacheKey) ?? "studio";
+  const alternate: "studio" | "vertex" =
+    preferred === "studio" ? "vertex" : "studio";
+
+  const trySurface = async (surface: "studio" | "vertex") => {
+    const res = await fetch(buildGeminiUrl(surface, model), {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "x-goog-api-key": apiKey,
+      },
+      body: JSON.stringify(payload),
+    });
+    return res;
+  };
+
+  let res = await trySurface(preferred);
+
+  // AQ.* keys can belong to either Google AI Studio or Vertex AI Express Mode.
+  // If the first host rejects auth/permission, automatically fall back to the other host.
+  if (
+    !res.ok &&
+    (res.status === 400 || res.status === 401 || res.status === 403) &&
+    apiKey.startsWith("AQ.")
+  ) {
+    const fallbackRes = await trySurface(alternate);
+    if (fallbackRes.ok) {
+      geminiSurfaceCache.set(cacheKey, alternate);
+      res = fallbackRes;
+    } else {
+      const firstErr = await res.text().catch(() => "");
+      const secondErr = await fallbackRes.text().catch(() => "");
+      throw new Error(
+        `Gemini API error (${res.status}/${fallbackRes.status}): ${(
+          secondErr || firstErr
+        ).slice(0, 240)}`
+      );
+    }
+  } else if (res.ok) {
+    geminiSurfaceCache.set(cacheKey, preferred);
+  }
+
+  if (!res.ok) {
+    const errBody = await res.text().catch(() => "");
+    throw new Error(
+      `Gemini API error (${res.status}): ${errBody.slice(0, 240)}`
+    );
+  }
+
+  return (await res.json()) as {
+    candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
+  };
+}
+
 async function callJsonModel<T>(
   backend: AiBackend,
   modelHint: string,
@@ -196,42 +276,22 @@ async function callJsonModel<T>(
   const model = resolveProviderModel(backend.provider, modelHint);
 
   if (backend.provider === "gemini") {
-    const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
-      model
-    )}:generateContent?key=${encodeURIComponent(backend.apiKey)}`;
-
-    const res = await fetch(endpoint, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        systemInstruction: {
-          parts: [{ text: systemPrompt }],
+    const data = await fetchGeminiGenerateContent(backend.apiKey, model, {
+      systemInstruction: {
+        parts: [{ text: systemPrompt }],
+      },
+      contents: [
+        {
+          role: "user",
+          parts: [{ text: userPrompt }],
         },
-        contents: [
-          {
-            role: "user",
-            parts: [{ text: userPrompt }],
-          },
-        ],
-        generationConfig: {
-          temperature: 0.4,
-          responseMimeType: "application/json",
-        },
-      }),
+      ],
+      generationConfig: {
+        temperature: 0.4,
+        responseMimeType: "application/json",
+      },
     });
 
-    if (!res.ok) {
-      const errBody = await res.text().catch(() => "");
-      throw new Error(
-        `Gemini API error (${res.status}): ${errBody.slice(0, 240)}`
-      );
-    }
-
-    const data = (await res.json()) as {
-      candidates?: Array<{
-        content?: { parts?: Array<{ text?: string }> };
-      }>;
-    };
     const text =
       data.candidates?.[0]?.content?.parts?.map((p) => p.text || "").join("") ||
       "";
@@ -264,44 +324,26 @@ export async function transcribeAudioWithGemini(
   apiKey: string
 ): Promise<string> {
   const model = process.env.GEMINI_MODEL || "gemini-2.5-flash";
-  const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
-    model
-  )}:generateContent?key=${encodeURIComponent(apiKey)}`;
-
-  const res = await fetch(endpoint, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      contents: [
-        {
-          role: "user",
-          parts: [
-            {
-              text: "Transcribe the spoken English audio accurately into clean plain text. Output only the transcript with no extra commentary.",
+  const data = await fetchGeminiGenerateContent(apiKey, model, {
+    contents: [
+      {
+        role: "user",
+        parts: [
+          {
+            text: "Transcribe the spoken English audio accurately into clean plain text. Output only the transcript with no extra commentary.",
+          },
+          {
+            inlineData: {
+              mimeType: mimeType || "audio/webm",
+              data: buffer.toString("base64"),
             },
-            {
-              inlineData: {
-                mimeType: mimeType || "audio/webm",
-                data: buffer.toString("base64"),
-              },
-            },
-          ],
-        },
-      ],
-      generationConfig: { temperature: 0 },
-    }),
+          },
+        ],
+      },
+    ],
+    generationConfig: { temperature: 0 },
   });
 
-  if (!res.ok) {
-    const errBody = await res.text().catch(() => "");
-    throw new Error(
-      `Gemini transcription failed (${res.status}): ${errBody.slice(0, 200)}`
-    );
-  }
-
-  const data = (await res.json()) as {
-    candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
-  };
   return (
     data.candidates?.[0]?.content?.parts
       ?.map((p) => p.text || "")
