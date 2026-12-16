@@ -344,6 +344,25 @@ async function callJsonModel<T>(
   return parseJsonClean<T>(content);
 }
 
+export async function callStructuredAi<T>(params: {
+  systemPrompt: string;
+  userPrompt: string;
+  apiKeyOverride?: AiKeyOverrides | string | null;
+  preferredModel?: string | null;
+}): Promise<T | null> {
+  const backend = resolveAiBackend(
+    params.apiKeyOverride,
+    params.preferredModel
+  );
+  if (!backend) return null;
+  return callJsonModel<T>(
+    backend,
+    getFastModel(params.preferredModel),
+    params.systemPrompt,
+    params.userPrompt
+  );
+}
+
 export async function transcribeAudioWithGemini(
   buffer: Buffer,
   mimeType: string,

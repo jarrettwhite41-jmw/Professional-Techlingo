@@ -182,7 +182,23 @@ export default function HomePage() {
               Turn raw docs, URLs, and talks into spoken technical mastery.
             </p>
           </div>
-          <div className="flex flex-wrap items-center gap-2.5">
+          <div className="flex flex-wrap items-center gap-2">
+            <Link
+              href="/dialogue"
+              id="home-dialogue-cta"
+              className="btn-tactile inline-flex items-center gap-2 px-3.5 py-2.5 rounded-xl text-xs sm:text-sm font-semibold studio-card hover:border-[var(--border-strong)]"
+            >
+              <MessageSquare className="w-4 h-4 text-[var(--accent-emerald)]" />
+              Dialogue Lab
+            </Link>
+            <Link
+              href="/pimsleur"
+              id="home-pimsleur-cta"
+              className="btn-tactile inline-flex items-center gap-2 px-3.5 py-2.5 rounded-xl text-xs sm:text-sm font-semibold studio-card hover:border-[var(--border-strong)]"
+            >
+              <Headphones className="w-4 h-4 text-[var(--accent-sky)]" />
+              10–30m Audio
+            </Link>
             <Link
               href="/review"
               id="home-review-cta"

@@ -82,7 +82,7 @@ export function stopSpeaking(): void {
 
 export async function speakText(
   text: string,
-  options?: { voice?: string; speed?: number }
+  options?: { voice?: string; speed?: number; pitch?: number }
 ): Promise<"openai" | "browser" | "none"> {
   if (typeof window === "undefined" || !text.trim()) return "none";
   stopSpeaking();
@@ -129,6 +129,9 @@ export async function speakText(
       const utterance = new SpeechSynthesisUtterance(text);
       utterance.lang = "en-US";
       utterance.rate = speed;
+      if (typeof options?.pitch === "number") {
+        utterance.pitch = options.pitch;
+      }
       utterance.onend = () => resolve();
       utterance.onerror = () => resolve();
       window.speechSynthesis.speak(utterance);
@@ -137,6 +140,56 @@ export async function speakText(
   }
 
   return "none";
+}
+
+/**
+ * Gentle synthesized audio cue for eyes-free Pimsleur sessions:
+ * - "speak": soft rising two-note chime signaling your turn to speak aloud
+ * - "compare": soft single resolving chime before the expert model plays
+ * - "chapter": warm chord marking a new 5-minute Pimsleur chapter
+ */
+export function playCueTone(kind: "speak" | "compare" | "chapter"): void {
+  if (typeof window === "undefined") return;
+  try {
+    const AudioCtx =
+      window.AudioContext ||
+      (window as unknown as { webkitAudioContext?: typeof AudioContext })
+        .webkitAudioContext;
+    if (!AudioCtx) return;
+    const ctx = new AudioCtx();
+    const now = ctx.currentTime;
+
+    const playNote = (freq: number, startOffset: number, duration: number, vol = 0.08) => {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = "sine";
+      osc.frequency.setValueAtTime(freq, now + startOffset);
+      gain.gain.setValueAtTime(0.0001, now + startOffset);
+      gain.gain.exponentialRampToValueAtTime(vol, now + startOffset + 0.025);
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + startOffset + duration);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(now + startOffset);
+      osc.stop(now + startOffset + duration + 0.02);
+    };
+
+    if (kind === "speak") {
+      playNote(523.25, 0, 0.16, 0.07); // C5
+      playNote(659.25, 0.11, 0.22, 0.07); // E5
+    } else if (kind === "compare") {
+      playNote(440, 0, 0.18, 0.055); // A4
+    } else {
+      playNote(440, 0, 0.22, 0.06);
+      playNote(554.37, 0.1, 0.24, 0.06);
+      playNote(659.25, 0.2, 0.3, 0.06);
+    }
+
+    setTimeout(() => {
+      ctx.close().catch(() => {});
+    }, 800);
+  } catch {
+    // Ignore audio context restrictions silently
+  }
 }
 
 interface SpeechRecognitionEventLike {

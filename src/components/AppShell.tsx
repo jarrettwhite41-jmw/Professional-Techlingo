@@ -6,9 +6,11 @@ import {
   BookOpen,
   Compass,
   Flame,
+  Headphones,
   Heart,
   Infinity as InfinityIcon,
   Library,
+  MessageSquare,
   Moon,
   PlusCircle,
   Repeat,
@@ -49,11 +51,13 @@ export interface ProfileSummary {
 }
 
 const NAV_ITEMS = [
-  { href: "/", label: "Learn", icon: Compass, id: "nav-learn" },
-  { href: "/courses/new", label: "New Course", icon: PlusCircle, id: "nav-new-course" },
-  { href: "/review", label: "Review & Blitz", icon: Repeat, id: "nav-review" },
-  { href: "/lexicon", label: "Lexicon", icon: Library, id: "nav-lexicon" },
-  { href: "/settings", label: "Settings", icon: Settings, id: "nav-settings" },
+  { href: "/", label: "Learn", icon: Compass, id: "nav-learn", mobile: true },
+  { href: "/dialogue", label: "Dialogue Lab", icon: MessageSquare, id: "nav-dialogue", mobile: true },
+  { href: "/pimsleur", label: "Pimsleur Audio", icon: Headphones, id: "nav-pimsleur", mobile: true },
+  { href: "/review", label: "Review & Blitz", icon: Repeat, id: "nav-review", mobile: true },
+  { href: "/lexicon", label: "Lexicon", icon: Library, id: "nav-lexicon", mobile: false },
+  { href: "/courses/new", label: "New Course", icon: PlusCircle, id: "nav-new-course", mobile: true },
+  { href: "/settings", label: "Settings", icon: Settings, id: "nav-settings", mobile: false },
 ];
 
 export function AppShell({
@@ -262,7 +266,7 @@ export function AppShell({
 
       {/* Mobile Bottom Navigation */}
       <nav className="md:hidden fixed bottom-0 inset-x-0 z-30 bg-[var(--bg-surface)]/95 backdrop-blur-md border-t border-[var(--border-hairline)] px-2 py-1.5 flex items-center justify-around">
-        {NAV_ITEMS.map((item) => {
+        {NAV_ITEMS.filter((item) => item.mobile).map((item) => {
           const Icon = item.icon;
           const active =
             item.href === "/"
