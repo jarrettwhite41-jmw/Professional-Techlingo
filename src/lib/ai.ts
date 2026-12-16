@@ -156,7 +156,24 @@ export function getAiStatus(override?: AiKeyOverrides | string | null) {
   };
 }
 
-const DEFAULT_GEMINI_MODEL = "gemini-3.8-flash";
+const DEFAULT_GEMINI_MODEL = "gemini-4-hydrogen";
+
+const GEMINI_BUILDER_CHAIN = [
+  "gemini-4-hydrogen",
+  "gemini-4-neon",
+  "gemini-3.8-flash",
+  "gemini-3.6-flash",
+  "gemini-3.5-flash-lite",
+];
+
+const GEMINI_FAST_CHAIN = [
+  "gemini-4-hydrogen",
+  "gemini-3.8-flash",
+  "gemini-3.6-flash",
+  "gemini-3.5-flash-lite",
+];
+
+const RETIRED_GEMINI_MODELS = new Set(["gemini-4-argon"]);
 
 function getFastModel(override?: string | null): string {
   return (
@@ -165,6 +182,22 @@ function getFastModel(override?: string | null): string {
     process.env.OPENAI_MODEL_FAST ||
     DEFAULT_GEMINI_MODEL
   );
+}
+
+function getBuilderModel(override?: string | null): string {
+  // For heavy curriculum synthesis, upgrade legacy/default Flash hints to Gemini 4 Hydrogen
+  // while respecting explicit Gemini 4 Neon / Carbon or OpenAI selections.
+  const explicit =
+    override || process.env.GEMINI_BUILDER_MODEL || process.env.GEMINI_MODEL;
+  if (
+    explicit &&
+    (explicit.startsWith("gemini-4-") ||
+      explicit.startsWith("gpt-") ||
+      explicit === "gemini-3.1-pro-preview")
+  ) {
+    return explicit;
+  }
+  return DEFAULT_GEMINI_MODEL;
 }
 
 function getCoachModel(override?: string | null): string {
@@ -181,12 +214,19 @@ function resolveProviderModel(
   modelHint: string
 ): string {
   const isProTier =
-    modelHint.includes("pro") || modelHint === "gpt-4o";
+    modelHint.includes("pro") ||
+    modelHint.includes("carbon") ||
+    modelHint.includes("neon") ||
+    modelHint === "gpt-4o";
   if (provider === "gemini") {
-    // Automatically migrate retired Gemini 2.x model IDs stored in DB/env
-    if (modelHint.startsWith("gemini-2.")) {
+    // Automatically migrate retired Gemini 2.x or deprecated Gemini 4 Argon model IDs
+    if (
+      modelHint.startsWith("gemini-2.") ||
+      RETIRED_GEMINI_MODELS.has(modelHint)
+    ) {
       return process.env.GEMINI_MODEL || DEFAULT_GEMINI_MODEL;
     }
+    if (modelHint.startsWith("gemini-4")) return modelHint;
     if (modelHint.startsWith("gemini-3")) return modelHint;
     if (modelHint.startsWith("gemini-")) return modelHint;
     return process.env.GEMINI_MODEL || DEFAULT_GEMINI_MODEL;
@@ -195,6 +235,22 @@ function resolveProviderModel(
   return isProTier
     ? "gpt-4o"
     : process.env.OPENAI_MODEL_FAST || "gpt-4o-mini";
+}
+
+function buildGeminiFallbackChain(
+  primaryModel: string,
+  taskType: "builder" | "fast" = "fast"
+): string[] {
+  const base =
+    taskType === "builder" ? GEMINI_BUILDER_CHAIN : GEMINI_FAST_CHAIN;
+  const seen = new Set<string>();
+  const chain: string[] = [];
+  for (const m of [primaryModel, ...base]) {
+    if (!m || RETIRED_GEMINI_MODELS.has(m) || seen.has(m)) continue;
+    seen.add(m);
+    chain.push(m);
+  }
+  return chain;
 }
 
 function parseJsonClean<T>(raw: string): T {
@@ -219,12 +275,30 @@ function buildGeminiUrl(surface: "studio" | "vertex", model: string): string {
   )}:generateContent`;
 }
 
-async function fetchGeminiGenerateContent(
+function isRetryableOrFailoverStatus(status: number): boolean {
+  return (
+    status === 404 ||
+    status === 408 ||
+    status === 429 ||
+    status === 500 ||
+    status === 502 ||
+    status === 503 ||
+    status === 504
+  );
+}
+
+async function fetchGeminiSingleModel(
   apiKey: string,
   model: string,
-  payload: Record<string, unknown>
+  payload: Record<string, unknown>,
+  timeoutMs: number
 ): Promise<{
-  candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
+  ok: boolean;
+  status: number;
+  data?: {
+    candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
+  };
+  errorText?: string;
 }> {
   const cacheKey = apiKey.slice(0, 16);
   const preferred: "studio" | "vertex" =
@@ -232,34 +306,21 @@ async function fetchGeminiGenerateContent(
   const alternate: "studio" | "vertex" =
     preferred === "studio" ? "vertex" : "studio";
 
-  const trySurface = async (
-    surface: "studio" | "vertex",
-    targetModel = model
-  ) => {
-    const res = await fetch(buildGeminiUrl(surface, targetModel), {
+  const trySurface = async (surface: "studio" | "vertex") => {
+    return fetch(buildGeminiUrl(surface, model), {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
         "x-goog-api-key": apiKey,
       },
       body: JSON.stringify(payload),
+      signal: AbortSignal.timeout(timeoutMs),
     });
-    return res;
   };
 
   let res = await trySurface(preferred);
 
-  // If a model ID returns 404 (retired/unavailable), automatically retry once with gemini-3.8-flash
-  if (res.status === 404 && model !== DEFAULT_GEMINI_MODEL) {
-    const retryRes = await trySurface(preferred, DEFAULT_GEMINI_MODEL);
-    if (retryRes.ok) {
-      geminiSurfaceCache.set(cacheKey, preferred);
-      res = retryRes;
-    }
-  }
-
   // AQ.* keys can belong to either Google AI Studio or Vertex AI Express Mode.
-  // If the first host rejects auth/permission, automatically fall back to the other host.
   if (
     !res.ok &&
     (res.status === 400 || res.status === 401 || res.status === 403) &&
@@ -269,14 +330,8 @@ async function fetchGeminiGenerateContent(
     if (fallbackRes.ok) {
       geminiSurfaceCache.set(cacheKey, alternate);
       res = fallbackRes;
-    } else {
-      const firstErr = await res.text().catch(() => "");
-      const secondErr = await fallbackRes.text().catch(() => "");
-      throw new Error(
-        `Gemini API error (${res.status}/${fallbackRes.status}): ${(
-          secondErr || firstErr
-        ).slice(0, 240)}`
-      );
+    } else if (fallbackRes.status !== 401 && fallbackRes.status !== 403) {
+      res = fallbackRes;
     }
   } else if (res.ok) {
     geminiSurfaceCache.set(cacheKey, preferred);
@@ -284,47 +339,143 @@ async function fetchGeminiGenerateContent(
 
   if (!res.ok) {
     const errBody = await res.text().catch(() => "");
-    throw new Error(
-      `Gemini API error (${res.status}): ${errBody.slice(0, 240)}`
-    );
+    return {
+      ok: false,
+      status: res.status,
+      errorText: errBody.slice(0, 240),
+    };
   }
 
-  return (await res.json()) as {
+  const data = (await res.json()) as {
     candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
   };
+  return { ok: true, status: res.status, data };
+}
+
+async function fetchGeminiGenerateContent(
+  apiKey: string,
+  model: string,
+  payload: Record<string, unknown>,
+  taskType: "builder" | "fast" = "fast"
+): Promise<{
+  candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
+  modelUsed: string;
+}> {
+  const chain = buildGeminiFallbackChain(model, taskType);
+  const errors: string[] = [];
+
+  for (let i = 0; i < chain.length; i++) {
+    const candidateModel = chain[i];
+    // Give earlier flagship models a generous 24s window and fast backups 18s
+    // so the entire failover chain finishes cleanly within Vercel's 60s limit
+    const timeoutMs = i === 0 ? 24000 : 18000;
+
+    try {
+      let attempt = await fetchGeminiSingleModel(
+        apiKey,
+        candidateModel,
+        payload,
+        timeoutMs
+      );
+
+      // One quick 1s retry on the primary model if it hits a momentary 503 spike
+      if (
+        !attempt.ok &&
+        i === 0 &&
+        (attempt.status === 503 || attempt.status === 429)
+      ) {
+        await new Promise((r) => setTimeout(r, 1000));
+        attempt = await fetchGeminiSingleModel(
+          apiKey,
+          candidateModel,
+          payload,
+          16000
+        );
+      }
+
+      if (attempt.ok && attempt.data) {
+        return { ...attempt.data, modelUsed: candidateModel };
+      }
+
+      errors.push(`${candidateModel} (${attempt.status}): ${attempt.errorText || "error"}`);
+
+      // Only stop immediately on hard invalid API key errors (401)
+      if (attempt.status === 401) {
+        break;
+      }
+
+      // On 403 (e.g. paid-tier Neon/Carbon on a free key), 404, 429, 500, 503, 504 -> fail over to next model!
+      if (!isRetryableOrFailoverStatus(attempt.status) && attempt.status !== 403) {
+        // Still try next model if it looks like a model-specific 400 (e.g. unsupported tier)
+        if (attempt.status !== 400 || i >= chain.length - 1) {
+          break;
+        }
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "timeout/network error";
+      errors.push(`${candidateModel} (timeout): ${msg}`);
+    }
+  }
+
+  throw new Error(
+    `Gemini API unavailable across failover models (${chain.join(" → ")}): ${errors[0] || "Unknown error"}`
+  );
 }
 
 async function callJsonModel<T>(
   backend: AiBackend,
   modelHint: string,
   systemPrompt: string,
-  userPrompt: string
+  userPrompt: string,
+  taskType: "builder" | "fast" = "fast"
 ): Promise<T> {
+  const result = await callJsonModelWithMeta<T>(
+    backend,
+    modelHint,
+    systemPrompt,
+    userPrompt,
+    taskType
+  );
+  return result.data;
+}
+
+async function callJsonModelWithMeta<T>(
+  backend: AiBackend,
+  modelHint: string,
+  systemPrompt: string,
+  userPrompt: string,
+  taskType: "builder" | "fast" = "fast"
+): Promise<{ data: T; modelUsed: string }> {
   const model = resolveProviderModel(backend.provider, modelHint);
 
   if (backend.provider === "gemini") {
-    const data = await fetchGeminiGenerateContent(backend.apiKey, model, {
-      systemInstruction: {
-        parts: [{ text: systemPrompt }],
-      },
-      contents: [
-        {
-          role: "user",
-          parts: [{ text: userPrompt }],
+    const res = await fetchGeminiGenerateContent(
+      backend.apiKey,
+      model,
+      {
+        systemInstruction: {
+          parts: [{ text: systemPrompt }],
         },
-      ],
-      generationConfig: {
-        responseMimeType: "application/json",
+        contents: [
+          {
+            role: "user",
+            parts: [{ text: userPrompt }],
+          },
+        ],
+        generationConfig: {
+          responseMimeType: "application/json",
+        },
       },
-    });
+      taskType
+    );
 
     const text =
-      data.candidates?.[0]?.content?.parts?.map((p) => p.text || "").join("") ||
+      res.candidates?.[0]?.content?.parts?.map((p) => p.text || "").join("") ||
       "";
     if (!text.trim()) {
       throw new Error("Gemini returned an empty JSON response.");
     }
-    return parseJsonClean<T>(text);
+    return { data: parseJsonClean<T>(text), modelUsed: res.modelUsed };
   }
 
   const completion = await backend.client.chat.completions.create({
@@ -341,7 +492,7 @@ async function callJsonModel<T>(
   if (!content) {
     throw new Error("OpenAI returned an empty JSON response.");
   }
-  return parseJsonClean<T>(content);
+  return { data: parseJsonClean<T>(content), modelUsed: model };
 }
 
 export async function callStructuredAi<T>(params: {
@@ -359,7 +510,8 @@ export async function callStructuredAi<T>(params: {
     backend,
     getFastModel(params.preferredModel),
     params.systemPrompt,
-    params.userPrompt
+    params.userPrompt,
+    "fast"
   );
 }
 
@@ -407,7 +559,7 @@ export async function generateCourseSyllabus(params: {
   targetAudience: string;
   apiKeyOverride?: AiKeyOverrides | string | null;
   preferredModel?: string | null;
-}): Promise<{ syllabus: GeneratedSyllabus; usedAi: boolean }> {
+}): Promise<{ syllabus: GeneratedSyllabus; usedAi: boolean; modelUsed: string }> {
   const client = resolveAiBackend(params.apiKeyOverride, params.preferredModel);
   const sampleText = params.combinedText.slice(0, 28000);
 
@@ -458,19 +610,22 @@ Sources Included: ${params.sourceTitles.join(", ")}
 SOURCE MATERIAL:
 ${sampleText}`;
 
-    const syllabus = await callJsonModel<GeneratedSyllabus>(
-      client,
-      getFastModel(params.preferredModel),
-      systemPrompt,
-      userPrompt
-    );
-    return { syllabus, usedAi: true };
+    const { data: syllabus, modelUsed } =
+      await callJsonModelWithMeta<GeneratedSyllabus>(
+        client,
+        getBuilderModel(params.preferredModel),
+        systemPrompt,
+        userPrompt,
+        "builder"
+      );
+    return { syllabus, usedAi: true, modelUsed };
   }
 
   // Deterministic local fallback when no AI key is configured yet
   return {
     syllabus: buildFallbackSyllabus(params),
     usedAi: false,
+    modelUsed: "local-fallback",
   };
 }
 
@@ -523,7 +678,7 @@ export async function generateSyllabusWave(params: {
   totalWaves: number;
   apiKeyOverride?: AiKeyOverrides | string | null;
   preferredModel?: string | null;
-}): Promise<{ syllabus: GeneratedSyllabus; usedAi: boolean }> {
+}): Promise<{ syllabus: GeneratedSyllabus; usedAi: boolean; modelUsed: string }> {
   const client = resolveAiBackend(params.apiKeyOverride, params.preferredModel);
   const unitCount = Math.max(1, Math.min(6, Math.round(params.targetUnitsCount)));
   const endDayNumber = params.startDayNumber + unitCount - 1;
@@ -590,12 +745,14 @@ Sources in This Wave (${sourceTitles.length}): ${sourceTitles.join(" | ")}
 WAVE SOURCE MATERIAL:
 ${balancedExcerpt}`;
 
-    const syllabus = await callJsonModel<GeneratedSyllabus>(
-      client,
-      getFastModel(params.preferredModel),
-      systemPrompt,
-      userPrompt
-    );
+    const { data: syllabus, modelUsed } =
+      await callJsonModelWithMeta<GeneratedSyllabus>(
+        client,
+        getBuilderModel(params.preferredModel),
+        systemPrompt,
+        userPrompt,
+        "builder"
+      );
 
     // Normalize orderIndex strictly to startDayNumber..endDayNumber so waves stay contiguous
     const normalizedUnits = (syllabus.units || []).slice(0, unitCount).map((u, idx) => ({
@@ -621,6 +778,7 @@ ${balancedExcerpt}`;
         lexicon: normalizedLexicon,
       },
       usedAi: true,
+      modelUsed,
     };
   }
 
@@ -652,6 +810,7 @@ ${balancedExcerpt}`;
       lexicon: waveLexicon,
     },
     usedAi: false,
+    modelUsed: "local-fallback",
   };
 }
 

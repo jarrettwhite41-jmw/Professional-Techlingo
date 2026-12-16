@@ -48,7 +48,7 @@ export default function SettingsPage() {
   const [dailyXpGoal, setDailyXpGoal] = useState(50);
   const [heartsEnabled, setHeartsEnabled] = useState(true);
   const [ttsVoice, setTtsVoice] = useState("alloy");
-  const [preferredModel, setPreferredModel] = useState("gemini-3.8-flash");
+  const [preferredModel, setPreferredModel] = useState("gemini-4-hydrogen");
   const [geminiByokKey, setGeminiByokKey] = useState("");
   const [openaiByokKey, setOpenaiByokKey] = useState("");
   const [savedNotice, setSavedNotice] = useState<string | null>(null);
@@ -76,9 +76,15 @@ export default function SettingsPage() {
     setDailyXpGoal(json.profile.dailyXpGoal);
     setHeartsEnabled(json.profile.heartsEnabled);
     setTtsVoice(json.profile.ttsVoice);
-    const loadedModel = json.profile.preferredModel || "gemini-3.8-flash";
+    const loadedModel = json.profile.preferredModel || "gemini-4-hydrogen";
     setPreferredModel(
-      loadedModel.startsWith("gemini-2.") ? "gemini-3.8-flash" : loadedModel
+      loadedModel.startsWith("gemini-2.") ||
+        loadedModel === "gemini-4-argon" ||
+        loadedModel === "gpt-4o-mini"
+        ? json.environment.activeProvider === "openai"
+          ? loadedModel
+          : "gemini-4-hydrogen"
+        : loadedModel
     );
     setSavedVoice(json.profile.ttsVoice);
   }, []);
@@ -270,14 +276,23 @@ export default function SettingsPage() {
                 onChange={(e) => setPreferredModel(e.target.value)}
                 className="w-full px-3 py-2.5 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-hairline)] text-sm font-mono"
               >
+                <option value="gemini-4-hydrogen">
+                  gemini-4-hydrogen (Google Gemini 4 — Fast Default, Free + Paid)
+                </option>
+                <option value="gemini-4-neon">
+                  gemini-4-neon (Google Gemini 4 — Frontier Builder &amp; Coach, Paid)
+                </option>
+                <option value="gemini-4-carbon">
+                  gemini-4-carbon (Google Gemini 4 — Deepest Reasoning Flagship, Paid)
+                </option>
                 <option value="gemini-3.8-flash">
-                  gemini-3.8-flash (Google — Flagship Workhorse, Recommended)
+                  gemini-3.8-flash (Google Gemini 3 — Previous-Gen Workhorse)
+                </option>
+                <option value="gemini-3.6-flash">
+                  gemini-3.6-flash (Google Gemini 3 — Stable Fast Backup)
                 </option>
                 <option value="gemini-3.5-flash-lite">
-                  gemini-3.5-flash-lite (Google — Ultra-Fast &amp; Low-Cost)
-                </option>
-                <option value="gemini-3.1-pro-preview">
-                  gemini-3.1-pro-preview (Google — Deep Reasoning)
+                  gemini-3.5-flash-lite (Google Gemini 3 — Ultra-Fast High Capacity)
                 </option>
                 <option value="gpt-4o-mini">
                   gpt-4o-mini (OpenAI — Fast &amp; Low-Cost)
@@ -286,6 +301,11 @@ export default function SettingsPage() {
                   gpt-4o (OpenAI — Deep Executive Nuance)
                 </option>
               </select>
+              <p className="text-[11px] text-[var(--accent-emerald)] mt-1.5 leading-snug">
+                Auto-failover active: on 503 high-demand spikes or timeouts, Techlingo
+                automatically fails over across Gemini 4 Hydrogen → Neon → 3.8 Flash →
+                3.6 Flash → 3.5 Flash-Lite.
+              </p>
             </div>
 
             <div>

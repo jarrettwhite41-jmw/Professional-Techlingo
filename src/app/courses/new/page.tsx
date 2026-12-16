@@ -76,6 +76,7 @@ interface BuildProgress {
   termsCreated: number;
   warnings: string[];
   courseId: number | null;
+  lastModelUsed?: string;
 }
 
 function parseUrlLines(raw: string): string[] {
@@ -465,10 +466,11 @@ function NewCourseBuilderInner() {
         );
       }
 
-      // PHASE C: Wave-Based Cumulative Syllabus Synthesis
+      // PHASE C: Wave-Based Cumulative Syllabus Synthesis (with automatic 503/timeout retry)
       const waves = planSynthesisWaves(newlyIngestedIds, depth);
       let daysCreated = 0;
       let termsCreated = 0;
+      let lastModelUsed: string | undefined;
 
       for (let wIdx = 0; wIdx < waves.length; wIdx++) {
         const wave = waves[wIdx];
@@ -476,50 +478,83 @@ function NewCourseBuilderInner() {
         const nextDayEnd = nextDayStart + wave.targetUnitsCount - 1;
         const pct = Math.round(52 + (wIdx / Math.max(1, waves.length)) * 45);
 
-        setProgress({
-          phase: "synthesizing",
-          label: `Building Wave ${wIdx + 1} of ${waves.length} · Designing Days ${nextDayStart}–${nextDayEnd}...`,
-          percent: pct,
-          ingestedSources: newlyIngestedIds.length,
-          totalWords,
-          wavesCompleted: wIdx,
-          totalWaves: waves.length,
-          daysCreated,
-          termsCreated,
-          warnings: [...allWarnings],
-          courseId: activeCourseId,
-        });
-
-        const synthRes = await apiFetch(
-          `/api/courses/${activeCourseId}/synthesize`,
-          {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-              sourceIds: wave.sourceIds,
-              targetUnitsCount: wave.targetUnitsCount,
-              requestedTitle: title.trim() || undefined,
-              isFirstWave: !existingCourse && wIdx === 0,
-              waveNumber: wIdx + 1,
-              totalWaves: waves.length,
-            }),
-          }
-        );
-
-        const synthJson = (await synthRes.json()) as {
+        let synthJson: {
           newUnits?: Array<{ id: number }>;
           newLexiconCount?: number;
+          modelUsed?: string;
           error?: string;
-        };
+        } | null = null;
+        let lastErrMsg = `Failed while building Wave ${wIdx + 1}`;
 
-        if (!synthRes.ok) {
-          throw new Error(
-            synthJson.error || `Failed while building Wave ${wIdx + 1}`
-          );
+        for (let attempt = 1; attempt <= 2; attempt++) {
+          setProgress({
+            phase: "synthesizing",
+            label:
+              attempt === 1
+                ? `Building Wave ${wIdx + 1} of ${waves.length} · Designing Days ${nextDayStart}–${nextDayEnd}...`
+                : `High demand on Wave ${wIdx + 1} — retrying with backup model (attempt 2/2)...`,
+            percent: pct,
+            ingestedSources: newlyIngestedIds.length,
+            totalWords,
+            wavesCompleted: wIdx,
+            totalWaves: waves.length,
+            daysCreated,
+            termsCreated,
+            warnings: [...allWarnings],
+            courseId: activeCourseId,
+            lastModelUsed,
+          });
+
+          try {
+            const synthRes = await apiFetch(
+              `/api/courses/${activeCourseId}/synthesize`,
+              {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({
+                  sourceIds: wave.sourceIds,
+                  targetUnitsCount: wave.targetUnitsCount,
+                  requestedTitle: title.trim() || undefined,
+                  isFirstWave: !existingCourse && wIdx === 0,
+                  waveNumber: wIdx + 1,
+                  totalWaves: waves.length,
+                }),
+              }
+            );
+
+            const parsed = (await synthRes.json().catch(() => ({}))) as {
+              newUnits?: Array<{ id: number }>;
+              newLexiconCount?: number;
+              modelUsed?: string;
+              error?: string;
+            };
+
+            if (synthRes.ok) {
+              synthJson = parsed;
+              break;
+            }
+            lastErrMsg =
+              parsed.error ||
+              `Wave ${wIdx + 1} returned HTTP ${synthRes.status}`;
+          } catch (waveErr) {
+            lastErrMsg =
+              waveErr instanceof Error
+                ? waveErr.message
+                : `Wave ${wIdx + 1} network timeout`;
+          }
+
+          if (attempt < 2) {
+            await new Promise((r) => setTimeout(r, 2000));
+          }
+        }
+
+        if (!synthJson) {
+          throw new Error(lastErrMsg);
         }
 
         daysCreated += synthJson.newUnits?.length || 0;
         termsCreated += synthJson.newLexiconCount || 0;
+        if (synthJson.modelUsed) lastModelUsed = synthJson.modelUsed;
       }
 
       setProgress({
@@ -536,6 +571,7 @@ function NewCourseBuilderInner() {
         termsCreated,
         warnings: [...allWarnings],
         courseId: activeCourseId,
+        lastModelUsed,
       });
 
       setTimeout(() => {
@@ -958,9 +994,16 @@ function NewCourseBuilderInner() {
                 )}
                 <span>{progress.label}</span>
               </div>
-              <span className="font-mono text-xs font-bold text-[var(--accent-emerald)]">
-                {progress.percent}%
-              </span>
+              <div className="flex items-center gap-2 shrink-0">
+                {progress.lastModelUsed && (
+                  <span className="px-2 py-0.5 rounded-md bg-[var(--bg-elevated)] border border-[var(--border-hairline)] font-mono text-[10px] font-semibold text-[var(--text-secondary)]">
+                    {progress.lastModelUsed}
+                  </span>
+                )}
+                <span className="font-mono text-xs font-bold text-[var(--accent-emerald)]">
+                  {progress.percent}%
+                </span>
+              </div>
             </div>
 
             <div className="h-2 rounded-full bg-[var(--bg-subtle)] overflow-hidden">

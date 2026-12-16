@@ -72,7 +72,7 @@ export async function POST(
     const isFirstWave =
       body.isFirstWave ?? existingUnits.length === 0;
 
-    const { syllabus, usedAi } = await generateSyllabusWave({
+    const { syllabus, usedAi, modelUsed } = await generateSyllabusWave({
       sources: scopedSources.map((s) => ({
         title: s.title,
         sourceType: s.sourceType,
@@ -187,6 +187,7 @@ export async function POST(
         newLexiconCount,
         totalUnits: existingUnits.length + newUnits.length,
         usedAi,
+        modelUsed,
       },
       { status: 201 }
     );
