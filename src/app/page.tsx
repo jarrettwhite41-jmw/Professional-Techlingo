@@ -1,0 +1,512 @@
+"use client";
+
+import Link from "next/link";
+import { useCallback, useEffect, useState } from "react";
+import {
+  Award,
+  BookOpen,
+  CheckCircle2,
+  Headphones,
+  Lock,
+  MessageSquare,
+  Plus,
+  Repeat,
+  ShieldCheck,
+  Sparkles,
+  Trash2,
+  Zap,
+} from "lucide-react";
+import { AppShell, type ProfileSummary } from "@/components/AppShell";
+import { apiFetch } from "@/lib/client-audio";
+
+interface UnitOverview {
+  id: number;
+  orderIndex: number;
+  title: string;
+  summary: string;
+  laymanHook: string;
+  technicalGoal: string;
+  isUnlocked: boolean;
+  stage1Completed: boolean;
+  stage2Completed: boolean;
+  stage3Completed: boolean;
+  checkpointPassed: boolean;
+  masteryScore: number;
+}
+
+interface CourseOverview {
+  id: number;
+  title: string;
+  description: string;
+  domain: string;
+  targetPersona: string;
+  targetAudience: string;
+  isSample: boolean;
+  unitCount: number;
+  completedUnits: number;
+  sourceCount: number;
+  termCount: number;
+  avgMastery: number;
+  units: UnitOverview[];
+}
+
+interface OverviewPayload {
+  profile: ProfileSummary;
+  courses: CourseOverview[];
+  stats: {
+    totalCourses: number;
+    totalTerms: number;
+    dueReviews: number;
+    masteredTerms: number;
+  };
+  environment: {
+    hasOpenAiKey: boolean;
+    hasServerOpenAiKey: boolean;
+    isRemotePostgres: boolean;
+    passcodeEnabled: boolean;
+  };
+}
+
+function MasteryRing({
+  percent,
+  label,
+  locked,
+}: {
+  percent: number;
+  label: string;
+  locked?: boolean;
+}) {
+  const radius = 22;
+  const circumference = 2 * Math.PI * radius;
+  const offset = circumference - (Math.min(100, percent) / 100) * circumference;
+
+  return (
+    <div className="relative w-14 h-14 flex items-center justify-center shrink-0">
+      <svg className="w-14 h-14 -rotate-90" viewBox="0 0 56 56">
+        <circle
+          cx="28"
+          cy="28"
+          r={radius}
+          fill="none"
+          stroke="var(--bg-subtle)"
+          strokeWidth="4.5"
+        />
+        {!locked && (
+          <circle
+            cx="28"
+            cy="28"
+            r={radius}
+            fill="none"
+            stroke={percent >= 100 ? "#10b981" : "#0d9488"}
+            strokeWidth="4.5"
+            strokeLinecap="round"
+            strokeDasharray={circumference}
+            strokeDashoffset={offset}
+            className="transition-all duration-700"
+          />
+        )}
+      </svg>
+      <span className="absolute inset-0 flex items-center justify-center font-mono text-xs font-bold">
+        {locked ? (
+          <Lock className="w-4 h-4 text-[var(--text-muted)]" />
+        ) : (
+          label
+        )}
+      </span>
+    </div>
+  );
+}
+
+export default function HomePage() {
+  const [data, setData] = useState<OverviewPayload | null>(null);
+  const [selectedCourseId, setSelectedCourseId] = useState<number | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+
+  const loadOverview = useCallback(async () => {
+    try {
+      const res = await apiFetch("/api/overview", { cache: "no-store" });
+      if (!res.ok) throw new Error("Failed to load studio overview");
+      const json = (await res.json()) as OverviewPayload;
+      setData(json);
+      setSelectedCourseId((prev) => {
+        if (prev && json.courses.some((c) => c.id === prev)) return prev;
+        return json.courses[0]?.id ?? null;
+      });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not load courses");
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    (async () => {
+      if (active) await loadOverview();
+    })();
+    return () => {
+      active = false;
+    };
+  }, [loadOverview]);
+
+  const activeCourse =
+    data?.courses.find((c) => c.id === selectedCourseId) ||
+    data?.courses[0] ||
+    null;
+
+  const handleDeleteCourse = async (courseId: number, title: string) => {
+    if (!window.confirm(`Delete "${title}" and its units/lexicon?`)) return;
+    await apiFetch(`/api/courses/${courseId}`, { method: "DELETE" });
+    await loadOverview();
+  };
+
+  return (
+    <AppShell profile={data?.profile} dueReviews={data?.stats.dueReviews}>
+      <div className="space-y-8">
+        {/* Top Action Row */}
+        <section className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
+          <div>
+            <h1 className="text-2xl sm:text-3xl font-extrabold tracking-tight">
+              Fluency Curriculum Path
+            </h1>
+            <p className="text-sm text-[var(--text-secondary)] mt-1">
+              Turn raw docs, URLs, and talks into spoken technical mastery.
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2.5">
+            <Link
+              href="/review"
+              id="home-review-cta"
+              className="btn-tactile inline-flex items-center gap-2 px-3.5 py-2.5 rounded-xl text-xs sm:text-sm font-semibold studio-card hover:border-[var(--border-strong)]"
+            >
+              <Repeat className="w-4 h-4 text-amber-500" />
+              SRS Review
+              {(data?.stats.dueReviews ?? 0) > 0 && (
+                <span className="font-mono text-xs px-1.5 py-0.5 rounded-md bg-amber-500/15 text-amber-600 dark:text-amber-400">
+                  {data?.stats.dueReviews}
+                </span>
+              )}
+            </Link>
+            <Link
+              href="/courses/new"
+              id="home-new-course-cta"
+              className="btn-tactile inline-flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs sm:text-sm font-semibold bg-[var(--accent-emerald)] text-white hover:opacity-95"
+            >
+              <Plus className="w-4 h-4" />
+              New Course
+            </Link>
+          </div>
+        </section>
+
+        {/* Optional Setup Hint Banner (subtle, high-craft) */}
+        {data && !data.environment.hasOpenAiKey && (
+          <div className="studio-surface rounded-2xl px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs">
+            <div className="flex items-center gap-2.5 text-[var(--text-secondary)]">
+              <Sparkles className="w-4 h-4 text-amber-500 shrink-0" />
+              <span>
+                Running with built-in starter curriculum &amp; browser Web Speech audio. Add an{" "}
+                <strong className="text-[var(--text-primary)]">OpenAI API key</strong> in
+                Settings for custom LLM-authored courses, Whisper STT, and studio TTS.
+              </span>
+            </div>
+            <Link
+              href="/settings"
+              className="font-semibold text-[var(--accent-emerald)] hover:underline shrink-0"
+            >
+              Configure Key →
+            </Link>
+          </div>
+        )}
+
+        {/* Course Switcher Pills */}
+        {data && data.courses.length > 0 && (
+          <div className="flex items-center gap-2 overflow-x-auto pb-1">
+            {data.courses.map((course) => {
+              const selected = activeCourse?.id === course.id;
+              return (
+                <button
+                  key={course.id}
+                  type="button"
+                  onClick={() => setSelectedCourseId(course.id)}
+                  className={`shrink-0 px-3.5 py-2 rounded-xl text-left border transition-all ${
+                    selected
+                      ? "bg-[var(--bg-surface)] border-[var(--accent-emerald)] shadow-sm"
+                      : "bg-[var(--bg-elevated)] border-[var(--border-hairline)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                  }`}
+                >
+                  <div className="flex items-center gap-2">
+                    <span className="text-xs font-bold truncate max-w-[220px]">
+                      {course.title}
+                    </span>
+                    <span className="font-mono text-[11px] text-[var(--accent-emerald)]">
+                      {course.avgMastery}%
+                    </span>
+                  </div>
+                  <span className="block text-[11px] text-[var(--text-muted)] mt-0.5">
+                    {course.domain} · {course.unitCount} units
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        )}
+
+        {loading && (
+          <div className="space-y-4">
+            <div className="h-36 rounded-2xl studio-surface animate-pulse" />
+            <div className="h-44 rounded-2xl studio-surface animate-pulse" />
+          </div>
+        )}
+
+        {error && (
+          <div className="studio-card rounded-2xl p-6 text-sm text-rose-500">
+            {error}
+          </div>
+        )}
+
+        {/* Active Course Overview & Unit Path */}
+        {!loading && activeCourse && (
+          <div className="space-y-6">
+            {/* Course Banner */}
+            <div className="studio-card rounded-2xl p-5 sm:p-6">
+              <div className="flex flex-col md:flex-row md:items-start justify-between gap-4">
+                <div className="space-y-2 max-w-2xl">
+                  <div className="flex flex-wrap items-center gap-2 text-xs font-medium">
+                    <span className="px-2.5 py-0.5 rounded-md bg-[var(--accent-emerald-soft)] text-[var(--accent-emerald)] font-semibold">
+                      {activeCourse.domain}
+                    </span>
+                    {activeCourse.isSample && (
+                      <span className="px-2.5 py-0.5 rounded-md bg-[var(--bg-elevated)] text-[var(--text-muted)] border border-[var(--border-hairline)]">
+                        Pre-loaded Starter Track
+                      </span>
+                    )}
+                    <span className="text-[var(--text-muted)]">
+                      {activeCourse.sourceCount} source
+                      {activeCourse.sourceCount === 1 ? "" : "s"} ·{" "}
+                      {activeCourse.termCount} lexicon terms
+                    </span>
+                  </div>
+                  <h2 className="text-xl sm:text-2xl font-bold tracking-tight">
+                    {activeCourse.title}
+                  </h2>
+                  <p className="text-sm text-[var(--text-secondary)] leading-relaxed">
+                    {activeCourse.description}
+                  </p>
+                  <div className="pt-1 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-[var(--text-muted)]">
+                    <span>
+                      <strong className="text-[var(--text-primary)]">Persona:</strong>{" "}
+                      {activeCourse.targetPersona}
+                    </span>
+                    <span>
+                      <strong className="text-[var(--text-primary)]">Audience:</strong>{" "}
+                      {activeCourse.targetAudience}
+                    </span>
+                  </div>
+                </div>
+
+                <div className="flex items-center gap-3 self-start">
+                  <MasteryRing
+                    percent={activeCourse.avgMastery}
+                    label={`${activeCourse.avgMastery}%`}
+                  />
+                  {!activeCourse.isSample && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        handleDeleteCourse(activeCourse.id, activeCourse.title)
+                      }
+                      aria-label="Delete course"
+                      className="p-2 rounded-lg text-[var(--text-muted)] hover:text-rose-500 hover:bg-rose-500/10 transition-colors"
+                    >
+                      <Trash2 className="w-4 h-4" />
+                    </button>
+                  )}
+                </div>
+              </div>
+            </div>
+
+            {/* Duolingo-Style Vertical Mastery Path */}
+            <div className="relative space-y-5">
+              {activeCourse.units.map((unit, idx) => {
+                const locked = !unit.isUnlocked;
+                const isLast = idx === activeCourse.units.length - 1;
+
+                return (
+                  <div key={unit.id} className="relative">
+                    {/* Vertical Path Connector */}
+                    {!isLast && (
+                      <div
+                        className="hidden sm:block absolute left-9 top-16 bottom-[-24px] w-0.5 bg-[var(--border-hairline)]"
+                        aria-hidden="true"
+                      />
+                    )}
+
+                    <article
+                      className={`studio-card rounded-2xl p-5 sm:p-6 transition-all ${
+                        locked ? "opacity-65" : ""
+                      }`}
+                    >
+                      <div className="flex flex-col sm:flex-row sm:items-start gap-4">
+                        <MasteryRing
+                          percent={unit.masteryScore}
+                          label={`U${unit.orderIndex}`}
+                          locked={locked}
+                        />
+
+                        <div className="flex-1 min-w-0 space-y-4">
+                          <div className="flex flex-wrap items-start justify-between gap-2">
+                            <div>
+                              <span className="text-[11px] font-mono font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+                                Unit {unit.orderIndex}
+                                {unit.checkpointPassed ? " · Mastered" : ""}
+                              </span>
+                              <h3 className="text-base sm:text-lg font-bold tracking-tight mt-0.5">
+                                {unit.title}
+                              </h3>
+                            </div>
+                            {unit.checkpointPassed && (
+                              <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-semibold bg-[var(--accent-emerald-soft)] text-[var(--accent-emerald)]">
+                                <Award className="w-3.5 h-3.5" /> Checkpoint Passed
+                              </span>
+                            )}
+                          </div>
+
+                          <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5 text-xs">
+                            <div className="p-3 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-hairline)]">
+                              <span className="block font-semibold text-[var(--text-muted)] uppercase tracking-wider text-[10px] mb-1">
+                                Layman Starting Point
+                              </span>
+                              <p className="text-[var(--text-secondary)] leading-relaxed">
+                                {unit.laymanHook}
+                              </p>
+                            </div>
+                            <div className="p-3 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-hairline)]">
+                              <span className="block font-semibold text-[var(--accent-emerald)] uppercase tracking-wider text-[10px] mb-1">
+                                Professional Outcome
+                              </span>
+                              <p className="text-[var(--text-primary)] leading-relaxed">
+                                {unit.technicalGoal}
+                              </p>
+                            </div>
+                          </div>
+
+                          {/* 3-Stage Ladder + Pimsleur + Checkpoint */}
+                          {locked ? (
+                            <p className="text-xs text-[var(--text-muted)] flex items-center gap-1.5">
+                              <Lock className="w-3.5 h-3.5" />
+                              Pass Unit {unit.orderIndex - 1}&apos;s Checkpoint (or complete
+                              Stage 3) to unlock this unit.
+                            </p>
+                          ) : (
+                            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2">
+                              <StageActionPill
+                                href={`/courses/${activeCourse.id}/units/${unit.id}?mode=stage1`}
+                                id={`unit-${unit.id}-stage1`}
+                                label="1. Layman"
+                                sub="Intuition"
+                                done={unit.stage1Completed}
+                                icon={BookOpen}
+                              />
+                              <StageActionPill
+                                href={`/courses/${activeCourse.id}/units/${unit.id}?mode=stage2`}
+                                id={`unit-${unit.id}-stage2`}
+                                label="2. Precision"
+                                sub="Terms & Mic"
+                                done={unit.stage2Completed}
+                                icon={Zap}
+                              />
+                              <StageActionPill
+                                href={`/courses/${activeCourse.id}/units/${unit.id}?mode=stage3`}
+                                id={`unit-${unit.id}-stage3`}
+                                label="3. Dialogue"
+                                sub="AI Roleplay"
+                                done={unit.stage3Completed}
+                                icon={MessageSquare}
+                              />
+                              <StageActionPill
+                                href={`/courses/${activeCourse.id}/units/${unit.id}?mode=pimsleur`}
+                                id={`unit-${unit.id}-pimsleur`}
+                                label="Pimsleur"
+                                sub="Hands-Free"
+                                done={false}
+                                icon={Headphones}
+                                accent="sky"
+                              />
+                              <StageActionPill
+                                href={`/courses/${activeCourse.id}/units/${unit.id}?mode=checkpoint`}
+                                id={`unit-${unit.id}-checkpoint`}
+                                label="Checkpoint"
+                                sub="Unlock Next"
+                                done={unit.checkpointPassed}
+                                icon={ShieldCheck}
+                                accent="amber"
+                              />
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                    </article>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        )}
+      </div>
+    </AppShell>
+  );
+}
+
+function StageActionPill({
+  href,
+  id,
+  label,
+  sub,
+  done,
+  icon: Icon,
+  accent = "emerald",
+}: {
+  href: string;
+  id: string;
+  label: string;
+  sub: string;
+  done: boolean;
+  icon: React.ComponentType<{ className?: string }>;
+  accent?: "emerald" | "sky" | "amber";
+}) {
+  const iconTone =
+    done
+      ? "text-[var(--accent-emerald)]"
+      : accent === "sky"
+        ? "text-[var(--accent-sky)]"
+        : accent === "amber"
+          ? "text-[var(--accent-amber)]"
+          : "text-[var(--text-secondary)]";
+
+  return (
+    <Link
+      href={href}
+      id={id}
+      className={`btn-tactile flex items-center gap-2.5 px-3 py-2.5 rounded-xl border text-left transition-all ${
+        done
+          ? "bg-[var(--accent-emerald-soft)] border-teal-500/30"
+          : "bg-[var(--bg-elevated)] border-[var(--border-hairline)] hover:border-[var(--border-strong)] hover:bg-[var(--bg-surface)]"
+      }`}
+    >
+      {done ? (
+        <CheckCircle2 className="w-4 h-4 text-[var(--accent-emerald)] shrink-0" />
+      ) : (
+        <Icon className={`w-4 h-4 shrink-0 ${iconTone}`} />
+      )}
+      <div className="min-w-0">
+        <span className="block text-xs font-bold leading-tight truncate">
+          {label}
+        </span>
+        <span className="block text-[10px] text-[var(--text-muted)] truncate mt-0.5">
+          {sub}
+        </span>
+      </div>
+    </Link>
+  );
+}

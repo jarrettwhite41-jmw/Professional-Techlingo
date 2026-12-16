@@ -1,0 +1,932 @@
+import OpenAI from "openai";
+import type {
+  CoachingEvaluation,
+  PimsleurData,
+  RoleplayTurn,
+  Stage1Data,
+  Stage2Data,
+  Stage3Data,
+} from "./types";
+
+export interface GeneratedSyllabus {
+  title: string;
+  description: string;
+  domain: string;
+  accentToken: string;
+  units: Array<{
+    orderIndex: number;
+    title: string;
+    summary: string;
+    laymanHook: string;
+    technicalGoal: string;
+    sourceExcerpt: string;
+  }>;
+  lexicon: Array<{
+    unitOrderIndex: number;
+    term: string;
+    phoneticHint: string;
+    laymanEquivalent: string;
+    technicalDefinition: string;
+    proUsageExample: string;
+  }>;
+}
+
+export function resolveOpenAiApiKey(headerOverride?: string | null): string | null {
+  const fromHeader = headerOverride?.trim();
+  if (fromHeader && fromHeader.length > 10) return fromHeader;
+  const fromEnv = process.env.OPENAI_API_KEY?.trim();
+  if (fromEnv && fromEnv.length > 10) return fromEnv;
+  return null;
+}
+
+export function getOpenAiClient(headerOverride?: string | null): OpenAI | null {
+  const apiKey = resolveOpenAiApiKey(headerOverride);
+  if (!apiKey) return null;
+  return new OpenAI({ apiKey });
+}
+
+function getFastModel(override?: string | null): string {
+  return override || process.env.OPENAI_MODEL_FAST || "gpt-4o-mini";
+}
+
+function getCoachModel(override?: string | null): string {
+  return override || process.env.OPENAI_MODEL_COACH || "gpt-4o-mini";
+}
+
+async function callJsonModel<T>(
+  client: OpenAI,
+  model: string,
+  systemPrompt: string,
+  userPrompt: string
+): Promise<T> {
+  const completion = await client.chat.completions.create({
+    model,
+    response_format: { type: "json_object" },
+    temperature: 0.4,
+    messages: [
+      { role: "system", content: systemPrompt },
+      { role: "user", content: userPrompt },
+    ],
+  });
+
+  const content = completion.choices[0]?.message?.content;
+  if (!content) {
+    throw new Error("OpenAI returned an empty JSON response.");
+  }
+  return JSON.parse(content) as T;
+}
+
+/**
+ * PHASE 1: Immediate Course Syllabus + Lexicon extraction from combined multi-source chunks.
+ */
+export async function generateCourseSyllabus(params: {
+  combinedText: string;
+  sourceTitles: string[];
+  requestedTitle?: string;
+  targetPersona: string;
+  targetAudience: string;
+  apiKeyOverride?: string | null;
+  preferredModel?: string | null;
+}): Promise<{ syllabus: GeneratedSyllabus; usedAi: boolean }> {
+  const client = getOpenAiClient(params.apiKeyOverride);
+  const sampleText = params.combinedText.slice(0, 28000);
+
+  if (client) {
+    const systemPrompt = `You are a master instructional designer creating a Professional-Techlingo curriculum (combining Duolingo structured mastery with Pimsleur verbal fluency).
+Your mission: Turn raw technical/professional source material into a syllabus that bridges the learner from plain-English layman intuition to technically precise terminology and executive-ready verbal dialogue.
+
+Return ONLY valid JSON matching this exact shape:
+{
+  "title": "Compelling concise course title",
+  "description": "2-sentence overview of the verbal mastery outcome",
+  "domain": "Short domain label (e.g. Cloud Security, Quantitative Finance, Machine Learning)",
+  "accentToken": "emerald" | "amber" | "sky" | "teal",
+  "units": [
+    {
+      "orderIndex": 1,
+      "title": "Action-oriented unit title (3-6 words)",
+      "summary": "1-sentence summary of concepts covered",
+      "laymanHook": "Plain-English intuitive hook describing the problem simply",
+      "technicalGoal": "What the learner will be able to defend/articulate professionally",
+      "sourceExcerpt": "Dense 2-4 sentence factual excerpt synthesized directly from the source material for this unit"
+    }
+  ],
+  "lexicon": [
+    {
+      "unitOrderIndex": 1,
+      "term": "Exact professional term",
+      "phoneticHint": "Pronunciation guide for tricky acronyms/terms, or empty string",
+      "laymanEquivalent": "How a casual non-expert says this",
+      "technicalDefinition": "Accurate, concise professional definition grounded in the source",
+      "proUsageExample": "A realistic spoken sentence a ${params.targetPersona} would say to ${params.targetAudience}"
+    }
+  ]
+}
+Generate 4 to 5 progressive units and 10 to 14 high-leverage lexicon terms distributed across those units.`;
+
+    const userPrompt = `Target Persona: ${params.targetPersona}
+Target Audience: ${params.targetAudience}
+Requested Course Title (optional): ${params.requestedTitle || "Auto-generate"}
+Sources Included: ${params.sourceTitles.join(", ")}
+
+SOURCE MATERIAL:
+${sampleText}`;
+
+    const syllabus = await callJsonModel<GeneratedSyllabus>(
+      client,
+      getFastModel(params.preferredModel),
+      systemPrompt,
+      userPrompt
+    );
+    return { syllabus, usedAi: true };
+  }
+
+  // Deterministic local fallback when no OpenAI key is configured yet
+  return {
+    syllabus: buildFallbackSyllabus(params),
+    usedAi: false,
+  };
+}
+
+/**
+ * PHASE 2: On-demand cached generation of Stage 1, Stage 2, Stage 3, or Pimsleur drills for a Unit.
+ */
+export async function generateStage1Data(params: {
+  courseTitle: string;
+  targetPersona: string;
+  targetAudience: string;
+  unitTitle: string;
+  unitSummary: string;
+  laymanHook: string;
+  technicalGoal: string;
+  sourceExcerpt: string;
+  lexiconTerms: Array<{
+    term: string;
+    laymanEquivalent: string;
+    technicalDefinition: string;
+  }>;
+  apiKeyOverride?: string | null;
+  preferredModel?: string | null;
+}): Promise<Stage1Data> {
+  const client = getOpenAiClient(params.apiKeyOverride);
+
+  if (client) {
+    const systemPrompt = `You design Stage 1 ("Layman Intuition") lessons for Professional-Techlingo.
+Help the learner build an ironclad intuitive mental model BEFORE drilling jargon.
+Return ONLY valid JSON:
+{
+  "conceptBrief": {
+    "headline": "Engaging plain-English headline",
+    "plainEnglish": "Clear 2-3 sentence explanation with zero intimidating jargon",
+    "analogy": "Memorable real-world analogy",
+    "whyItMatters": "Why upgrading from casual phrasing to technical fluency here earns credibility with ${params.targetAudience}",
+    "keyTakeaways": ["Takeaway 1", "Takeaway 2", "Takeaway 3"]
+  },
+  "exercises": [
+    {
+      "id": "s1-q1",
+      "type": "mcq",
+      "prompt": "Scenario-based intuition question",
+      "options": ["Option A", "Option B", "Option C", "Option D"],
+      "correctIndex": 0,
+      "explanation": "Crisp explanation connecting intuition to the exact term",
+      "termRef": "Optional linked term"
+    },
+    {
+      "id": "s1-q2",
+      "type": "true_false",
+      "statement": "Nuanced conceptual claim to evaluate",
+      "isTrue": false,
+      "explanation": "Why this is true/false in practice",
+      "termRef": "Optional linked term"
+    }
+  ]
+}
+Include 4 total exercises (3 mcq + 1 true_false), ensuring correctIndex varies across questions.`;
+
+    const userPrompt = `Course: ${params.courseTitle}
+Unit: ${params.unitTitle}
+Summary: ${params.unitSummary}
+Layman Hook: ${params.laymanHook}
+Technical Goal: ${params.technicalGoal}
+Source Grounding: ${params.sourceExcerpt}
+Target Vocabulary: ${JSON.stringify(params.lexiconTerms)}`;
+
+    return callJsonModel<Stage1Data>(
+      client,
+      getFastModel(params.preferredModel),
+      systemPrompt,
+      userPrompt
+    );
+  }
+
+  // Fallback grounded in the unit's own terms and source excerpt
+  const terms = params.lexiconTerms;
+  const t0 = terms[0] ?? {
+    term: params.unitTitle,
+    laymanEquivalent: params.laymanHook,
+    technicalDefinition: params.unitSummary,
+  };
+  const t1 = terms[1] ?? t0;
+  return {
+    conceptBrief: {
+      headline: params.laymanHook,
+      plainEnglish: params.sourceExcerpt || params.unitSummary,
+      analogy: `Think of ${params.unitTitle} like a well-coordinated operations team where every role has an explicit contract rather than relying on guesswork.`,
+      whyItMatters: `Moving from casual descriptions to precise language around ${t0.term} immediately signals fluency as a ${params.targetPersona}.`,
+      keyTakeaways: [
+        params.technicalGoal,
+        `${t0.term}: ${t0.technicalDefinition}`,
+        terms.length > 1
+          ? `${t1.term}: ${t1.technicalDefinition}`
+          : "Anchor every plain-English idea to a repeatable technical term.",
+      ],
+    },
+    exercises: [
+      {
+        id: "fb-s1-q1",
+        type: "mcq",
+        prompt: `Which technical concept best corresponds to: "${t0.laymanEquivalent}"?`,
+        options: [
+          t0.term,
+          terms[1]?.term && terms[1].term !== t0.term
+            ? terms[1].term
+            : "Unstructured Polling",
+          terms[2]?.term && terms[2].term !== t0.term
+            ? terms[2].term
+            : "Manual Override",
+          "Ad-hoc Speculation",
+        ],
+        correctIndex: 0,
+        explanation: `${t0.term} means: ${t0.technicalDefinition}`,
+        termRef: t0.term,
+      },
+      {
+        id: "fb-s1-q2",
+        type: "true_false",
+        statement: `Using "${t0.term}" accurately in context communicates the underlying mechanism more unambiguously to ${params.targetAudience} than informal paraphrasing.`,
+        isTrue: true,
+        explanation: `Exact terminology compresses shared mental models so ${params.targetAudience} immediately understand the trade-offs.`,
+        termRef: t0.term,
+      },
+      {
+        id: "fb-s1-q3",
+        type: "mcq",
+        prompt: `What is the primary operational goal of "${params.unitTitle}"?`,
+        options: [
+          "To add unnecessary complexity to documentation",
+          params.technicalGoal,
+          "To avoid discussing trade-offs with stakeholders",
+          "To replace technical specifications with informal chat",
+        ],
+        correctIndex: 1,
+        explanation: params.unitSummary,
+      },
+    ],
+  };
+}
+
+export async function generateStage2Data(params: {
+  courseTitle: string;
+  targetPersona: string;
+  targetAudience: string;
+  unitTitle: string;
+  unitSummary: string;
+  technicalGoal: string;
+  sourceExcerpt: string;
+  lexiconTerms: Array<{
+    term: string;
+    laymanEquivalent: string;
+    technicalDefinition: string;
+    proUsageExample: string;
+  }>;
+  apiKeyOverride?: string | null;
+  preferredModel?: string | null;
+}): Promise<Stage2Data> {
+  const client = getOpenAiClient(params.apiKeyOverride);
+
+  if (client) {
+    const systemPrompt = `You design Stage 2 ("Technical Precision & Register Upgrade") lessons for Professional-Techlingo.
+Train the learner to upgrade casual/layman statements into crisp, authoritative terminology for ${params.targetPersona} speaking to ${params.targetAudience}.
+Return ONLY valid JSON:
+{
+  "registerPrimer": {
+    "intro": "Short coaching overview",
+    "keyUpgrades": [
+      {
+        "layman": "Casual phrasing",
+        "pro": "Upgraded professional phrasing",
+        "why": "Why the pro version lands stronger"
+      }
+    ]
+  },
+  "exercises": [
+    {
+      "id": "s2-m1",
+      "type": "term_match",
+      "prompt": "Match each layman phrase to its precise technical term.",
+      "pairs": [
+        { "layman": "...", "technical": "..." }
+      ]
+    },
+    {
+      "id": "s2-f1",
+      "type": "fill_precision",
+      "sentenceWithBlank": "Sentence containing ______ where the exact term fits.",
+      "laymanHint": "plain english cue",
+      "options": ["exact term", "distractor 1", "distractor 2", "distractor 3"],
+      "correctOption": "exact term",
+      "explanation": "Why this term fits best",
+      "termRef": "exact term"
+    },
+    {
+      "id": "s2-l1",
+      "type": "layman_to_pro",
+      "context": "Realistic workplace moment",
+      "laymanPrompt": "A casual 1-2 sentence explanation the learner must upgrade into professional technical speech",
+      "targetTerms": ["term 1", "term 2"],
+      "sampleProAnswer": "Crisp executive/technical model phrasing",
+      "spokenRecommended": true
+    }
+  ]
+}
+Provide 3 keyUpgrades, 1 term_match (4 pairs), 1 fill_precision, and 2 layman_to_pro spoken/written upgrade challenges.`;
+
+    const userPrompt = `Course: ${params.courseTitle}
+Unit: ${params.unitTitle}
+Goal: ${params.technicalGoal}
+Source Excerpt: ${params.sourceExcerpt}
+Lexicon Terms: ${JSON.stringify(params.lexiconTerms)}`;
+
+    return callJsonModel<Stage2Data>(
+      client,
+      getFastModel(params.preferredModel),
+      systemPrompt,
+      userPrompt
+    );
+  }
+
+  const terms = params.lexiconTerms;
+  const pairs =
+    terms.length >= 2
+      ? terms.slice(0, 4).map((t) => ({
+          layman: t.laymanEquivalent,
+          technical: t.term,
+        }))
+      : [
+          { layman: "Plain-English mental model", technical: params.unitTitle },
+          { layman: "Exact professional articulation", technical: "Technical Register" },
+        ];
+  const primary = terms[0] ?? {
+    term: params.unitTitle,
+    laymanEquivalent: "how this works in plain terms",
+    technicalDefinition: params.unitSummary,
+    proUsageExample: `Our architecture prioritizes ${params.unitTitle} to meet production reliability expectations.`,
+  };
+
+  return {
+    registerPrimer: {
+      intro: `Replace informal phrasing with exact domain terminology tailored for ${params.targetAudience}.`,
+      keyUpgrades: terms.slice(0, 3).map((t) => ({
+        layman: t.laymanEquivalent,
+        pro: t.proUsageExample,
+        why: `Anchors the explanation around "${t.term}" with clear operational precision.`,
+      })),
+    },
+    exercises: [
+      {
+        id: "fb-s2-m1",
+        type: "term_match",
+        prompt: "Match each everyday explanation to its exact professional term.",
+        pairs,
+      },
+      {
+        id: "fb-s2-f1",
+        type: "fill_precision",
+        sentenceWithBlank: `In our design review, we emphasized ______ to address "${primary.laymanEquivalent}".`,
+        laymanHint: primary.laymanEquivalent,
+        options: [
+          primary.term,
+          terms[1]?.term || "Ad-hoc Mitigation",
+          terms[2]?.term || "Manual Escalation",
+          "Unbounded Retries",
+        ],
+        correctOption: primary.term,
+        explanation: primary.technicalDefinition,
+        termRef: primary.term,
+      },
+      {
+        id: "fb-s2-l1",
+        type: "layman_to_pro",
+        context: `You are speaking as a ${params.targetPersona} addressing ${params.targetAudience}.`,
+        laymanPrompt: `In simple words, we handle this by focusing on ${primary.laymanEquivalent.toLowerCase()} so things keep running smoothly.`,
+        targetTerms: terms.slice(0, 3).map((t) => t.term),
+        sampleProAnswer: primary.proUsageExample,
+        spokenRecommended: true,
+      },
+    ],
+  };
+}
+
+export async function generateStage3Data(params: {
+  courseTitle: string;
+  targetPersona: string;
+  targetAudience: string;
+  unitTitle: string;
+  unitSummary: string;
+  technicalGoal: string;
+  sourceExcerpt: string;
+  lexiconTerms: Array<{ term: string; technicalDefinition: string }>;
+  apiKeyOverride?: string | null;
+  preferredModel?: string | null;
+}): Promise<Stage3Data> {
+  const client = getOpenAiClient(params.apiKeyOverride);
+
+  if (client) {
+    const systemPrompt = `You design Stage 3 ("Professional Dialogue & Scenarios") roleplay simulations for Professional-Techlingo.
+Return ONLY valid JSON:
+{
+  "scenario": {
+    "title": "Realistic high-stakes scenario title",
+    "setting": "Specific workplace setting (e.g. Architecture Review, Executive QBR, Customer Security Audit)",
+    "yourRole": "${params.targetPersona}",
+    "aiPartnerRole": "Realistic counterpart role from ${params.targetAudience}",
+    "objective": "Clear goal for the 3-4 turn dialogue",
+    "targetTerms": ["term1", "term2", "term3", "term4"],
+    "openingLine": "Sharp, realistic opening question or pushback spoken by the AI partner",
+    "followUpTopics": ["Probe 1", "Probe 2", "Probe 3"],
+    "proModelResponse": "Gold-standard spoken answer demonstrating executive & technical command"
+  }
+}`;
+
+    const userPrompt = `Course: ${params.courseTitle}
+Unit: ${params.unitTitle}
+Goal: ${params.technicalGoal}
+Source Excerpt: ${params.sourceExcerpt}
+Lexicon: ${JSON.stringify(params.lexiconTerms)}`;
+
+    return callJsonModel<Stage3Data>(
+      client,
+      getFastModel(params.preferredModel),
+      systemPrompt,
+      userPrompt
+    );
+  }
+
+  const targetTerms = params.lexiconTerms.slice(0, 4).map((t) => t.term);
+  return {
+    scenario: {
+      title: `Live Defense: ${params.unitTitle}`,
+      setting: `${params.targetAudience} Review Session`,
+      yourRole: params.targetPersona,
+      aiPartnerRole: `Senior Stakeholder (${params.targetAudience})`,
+      objective: params.technicalGoal,
+      targetTerms: targetTerms.length ? targetTerms : [params.unitTitle],
+      openingLine: `Walk me through your approach to ${params.unitTitle}. Specifically, how do you handle the core trade-offs here without glossing over the operational risks?`,
+      followUpTopics: [
+        "Ask for a concrete failure mode or edge case.",
+        "Challenge them to restate the trade-off concisely for an executive summary.",
+      ],
+      proModelResponse: `From a ${params.targetPersona} perspective, our approach to ${params.unitTitle} centers on ${targetTerms.join(", ") || params.unitSummary}. ${params.sourceExcerpt}`,
+    },
+  };
+}
+
+export async function generatePimsleurData(params: {
+  courseTitle: string;
+  targetPersona: string;
+  targetAudience: string;
+  unitTitle: string;
+  unitSummary: string;
+  sourceExcerpt: string;
+  lexiconTerms: Array<{
+    term: string;
+    laymanEquivalent: string;
+    proUsageExample: string;
+  }>;
+  apiKeyOverride?: string | null;
+  preferredModel?: string | null;
+}): Promise<PimsleurData> {
+  const client = getOpenAiClient(params.apiKeyOverride);
+
+  if (client) {
+    const systemPrompt = `You design hands-free Pimsleur-style graduated audio fluency sessions for Professional-Techlingo.
+Each drill prompts the learner verbally, gives them a layman cue to avoid, pauses for them to speak aloud, and then models the crisp professional phrasing to shadow.
+Return ONLY valid JSON:
+{
+  "intro": "Short spoken welcome setting up the session",
+  "drills": [
+    {
+      "id": "p-1",
+      "order": 1,
+      "conceptTag": "Short concept label",
+      "narratorPrompt": "Conversational audio prompt asking the learner to say something professionally aloud",
+      "laymanCue": "Avoid: '...casual version...'",
+      "pauseSeconds": 7,
+      "modelProResponse": "Crisp 1-2 sentence spoken expert phrasing that sounds natural out loud",
+      "breakdownNote": "Quick coaching note explaining why the phrasing sounds authoritative",
+      "targetTerms": ["term1", "term2"]
+    }
+  ]
+}
+Create 4 to 5 drills ending with a graduated recall synthesis drill combining earlier terms.`;
+
+    const userPrompt = `Course: ${params.courseTitle}
+Persona: ${params.targetPersona} -> ${params.targetAudience}
+Unit: ${params.unitTitle}
+Summary: ${params.unitSummary}
+Source Excerpt: ${params.sourceExcerpt}
+Lexicon: ${JSON.stringify(params.lexiconTerms)}`;
+
+    return callJsonModel<PimsleurData>(
+      client,
+      getFastModel(params.preferredModel),
+      systemPrompt,
+      userPrompt
+    );
+  }
+
+  const drills = params.lexiconTerms.slice(0, 4).map((t, idx) => ({
+    id: `fb-p-${idx + 1}`,
+    order: idx + 1,
+    conceptTag: t.term,
+    narratorPrompt: `Imagine ${params.targetAudience} asks you to explain "${t.laymanEquivalent}". Say it aloud like a ${params.targetPersona}.`,
+    laymanCue: `Avoid saying: "${t.laymanEquivalent}"`,
+    pauseSeconds: 7,
+    modelProResponse: t.proUsageExample,
+    breakdownNote: `Centering the sentence on "${t.term}" delivers precision immediately.`,
+    targetTerms: [t.term],
+  }));
+
+  if (drills.length === 0) {
+    drills.push({
+      id: "fb-p-1",
+      order: 1,
+      conceptTag: params.unitTitle,
+      narratorPrompt: `Summarize ${params.unitTitle} out loud in one confident sentence for ${params.targetAudience}.`,
+      laymanCue: "Avoid vague fillers like 'stuff' or 'basically'.",
+      pauseSeconds: 7,
+      modelProResponse: params.unitSummary,
+      breakdownNote: "Keep sentences crisp, active, and anchored to concrete outcomes.",
+      targetTerms: [params.unitTitle],
+    });
+  }
+
+  return {
+    intro: `Hands-free Pimsleur Fluency Session for ${params.unitTitle}. Listen to each prompt, speak your upgraded answer aloud during the pause, and shadow the model phrasing.`,
+    drills,
+  };
+}
+
+/**
+ * Structured Register Coaching Evaluator (Technical Accuracy, Terminology Precision, Executive Fluency)
+ */
+export async function evaluateResponse(params: {
+  context: string;
+  laymanPrompt: string;
+  userResponse: string;
+  targetTerms: string[];
+  sampleProAnswer: string;
+  targetPersona: string;
+  targetAudience: string;
+  apiKeyOverride?: string | null;
+  preferredModel?: string | null;
+}): Promise<CoachingEvaluation> {
+  const client = getOpenAiClient(params.apiKeyOverride);
+
+  if (client) {
+    const systemPrompt = `You are an elite Executive & Technical Communication Coach for Professional-Techlingo.
+Evaluate the user's spoken/written attempt to communicate like a ${params.targetPersona} addressing ${params.targetAudience}.
+Score rigorously but constructively across 3 dimensions (0-100):
+- technicalAccuracy: factual correctness and logical soundness
+- terminologyPrecision: accurate usage of domain terms instead of vague layman words
+- executiveFluency: clarity, authority, conciseness, and spoken polish
+
+Return ONLY valid JSON:
+{
+  "scores": {
+    "technicalAccuracy": 85,
+    "terminologyPrecision": 78,
+    "executiveFluency": 82,
+    "overall": 82
+  },
+  "passed": true,
+  "summaryFeedback": "2 concise sentences: praise what landed well + 1 sharp coaching lever",
+  "phraseUpgrades": [
+    {
+      "userPhrase": "exact casual phrase from the user's response",
+      "proReplacement": "upgraded professional phrasing",
+      "reason": "brief explanation of why it sounds more credible"
+    }
+  ],
+  "upgradedProVersion": "Rewrite the USER'S OWN answer into a crisp, natural spoken professional version they can listen to and repeat aloud.",
+  "usedTargetTerms": ["terms from targetTerms the user accurately used"],
+  "missingTargetTerms": ["terms from targetTerms not yet used"]
+}
+Set passed = true when overall >= 70.`;
+
+    const userPrompt = `Scenario Context: ${params.context}
+Layman Baseline Prompt: ${params.laymanPrompt}
+Target Terms: ${JSON.stringify(params.targetTerms)}
+Reference Model Answer: ${params.sampleProAnswer}
+
+USER'S RESPONSE:
+${params.userResponse}`;
+
+    return callJsonModel<CoachingEvaluation>(
+      client,
+      getCoachModel(params.preferredModel),
+      systemPrompt,
+      userPrompt
+    );
+  }
+
+  // Smart deterministic fallback rubric when no OpenAI API key is configured
+  return evaluateResponseHeuristic(params);
+}
+
+export async function generateRoleplayTurn(params: {
+  scenarioTitle: string;
+  setting: string;
+  yourRole: string;
+  aiPartnerRole: string;
+  objective: string;
+  targetTerms: string[];
+  proModelResponse: string;
+  history: RoleplayTurn[];
+  userMessage: string;
+  apiKeyOverride?: string | null;
+  preferredModel?: string | null;
+}): Promise<{
+  coaching: CoachingEvaluation;
+  partnerReply: string;
+  isComplete: boolean;
+}> {
+  const userTurnCount =
+    params.history.filter((t) => t.role === "user").length + 1;
+  const shouldWrapUp = userTurnCount >= 3;
+  const client = getOpenAiClient(params.apiKeyOverride);
+
+  if (client) {
+    const systemPrompt = `You play TWO roles simultaneously for Professional-Techlingo's Stage 3 Roleplay:
+1. "${params.aiPartnerRole}" in "${params.setting}" having a realistic, concise spoken dialogue with the user ("${params.yourRole}").
+2. An Executive & Technical Communication Coach scoring the user's latest turn.
+
+Objective: ${params.objective}
+Target Vocabulary: ${JSON.stringify(params.targetTerms)}
+Current User Turn #: ${userTurnCount} (wrap up gracefully with final assessment when turn >= 3 and response is solid).
+
+Return ONLY valid JSON:
+{
+  "partnerReply": "Realistic 2-3 sentence spoken response from ${params.aiPartnerRole}. Either ask a sharp follow-up probe or, if isComplete is true, give realistic sign-off.",
+  "isComplete": ${shouldWrapUp ? "true or false" : "false"},
+  "coaching": {
+    "scores": { "technicalAccuracy": 84, "terminologyPrecision": 80, "executiveFluency": 82, "overall": 82 },
+    "passed": true,
+    "summaryFeedback": "Crisp 1-2 sentence coaching insight on this turn.",
+    "phraseUpgrades": [
+      { "userPhrase": "casual phrase used", "proReplacement": "upgraded phrasing", "reason": "why" }
+    ],
+    "upgradedProVersion": "How a seasoned ${params.yourRole} would have delivered this exact turn aloud.",
+    "usedTargetTerms": [],
+    "missingTargetTerms": []
+  }
+}`;
+
+    const transcript = params.history
+      .map((t) => `${t.role === "partner" ? params.aiPartnerRole : params.yourRole}: ${t.content}`)
+      .join("\n");
+
+    const userPrompt = `Dialogue so far:
+${transcript}
+
+Latest user response:
+${params.userMessage}`;
+
+    return callJsonModel<{
+      coaching: CoachingEvaluation;
+      partnerReply: string;
+      isComplete: boolean;
+    }>(client, getCoachModel(params.preferredModel), systemPrompt, userPrompt);
+  }
+
+  // Deterministic fallback when no OpenAI key is configured
+  const coaching = evaluateResponseHeuristic({
+    context: `${params.scenarioTitle} (${params.setting})`,
+    laymanPrompt: params.objective,
+    userResponse: params.userMessage,
+    targetTerms: params.targetTerms,
+    sampleProAnswer: params.proModelResponse,
+    targetPersona: params.yourRole,
+    targetAudience: params.aiPartnerRole,
+  });
+
+  const missing = coaching.missingTargetTerms;
+  let partnerReply: string;
+  if (shouldWrapUp) {
+    partnerReply =
+      "That gives me strong confidence in the architecture. Your trade-offs are clear—let's sign off on this design and share the summary with leadership.";
+  } else if (missing.length > 0) {
+    partnerReply = `Good framing so far. Let me push a bit deeper: how specifically does "${missing[0]}" factor into your failure handling under peak load?`;
+  } else {
+    partnerReply =
+      "Solid technical precision. If an executive joins the call right now and asks for the 10-second risk takeaway, how do you frame it?";
+  }
+
+  return {
+    coaching,
+    partnerReply,
+    isComplete: shouldWrapUp,
+  };
+}
+
+function evaluateResponseHeuristic(params: {
+  context: string;
+  laymanPrompt: string;
+  userResponse: string;
+  targetTerms: string[];
+  sampleProAnswer: string;
+  targetPersona: string;
+  targetAudience: string;
+}): CoachingEvaluation {
+  const lower = params.userResponse.toLowerCase();
+  const words = params.userResponse.trim().split(/\s+/).filter(Boolean);
+
+  const usedTargetTerms: string[] = [];
+  const missingTargetTerms: string[] = [];
+
+  for (const term of params.targetTerms) {
+    const tokens = term
+      .toLowerCase()
+      .replace(/[()]/g, "")
+      .split(/[\s-]+/)
+      .filter((w) => w.length > 3);
+    const matched =
+      lower.includes(term.toLowerCase()) ||
+      (tokens.length > 0 && tokens.some((tok) => lower.includes(tok)));
+    if (matched) usedTargetTerms.push(term);
+    else missingTargetTerms.push(term);
+  }
+
+  const termRatio =
+    params.targetTerms.length > 0
+      ? usedTargetTerms.length / params.targetTerms.length
+      : 0.7;
+
+  const casualPatterns: Array<[RegExp, string, string]> = [
+    [/\b(stuff|things)\b/i, "specific system components / operational guarantees", "Replace vague placeholders with exact architectural nouns."],
+    [/\b(breaks|dies|crashes)\b/i, "degrades or experiences a node outage", "Use precise operational failure terminology."],
+    [/\b(backups?|extra copies)\b/i, "multi-AZ redundancy", "Specify the redundancy model rather than generic 'backups'."],
+    [/\b(really fast|snappy|super quick)\b/i, "low p99 tail latency", "Quantify performance with latency percentiles."],
+    [/\b(basically|just|kind of|sort of)\b/i, "(omit hedging filler)", "Removing hedges immediately boosts executive authority."],
+    [/\b(mess up|screw up|double charge)\b/i, "duplicate side effects", "Describe state anomalies precisely."],
+  ];
+
+  const phraseUpgrades: CoachingEvaluation["phraseUpgrades"] = [];
+  for (const [regex, replacement, reason] of casualPatterns) {
+    const m = params.userResponse.match(regex);
+    if (m) {
+      phraseUpgrades.push({
+        userPhrase: m[0],
+        proReplacement: replacement,
+        reason,
+      });
+    }
+  }
+
+  const lengthBonus = Math.min(20, Math.floor(words.length / 2));
+  const terminologyPrecision = Math.min(
+    98,
+    Math.max(42, Math.round(45 + termRatio * 48 - phraseUpgrades.length * 4))
+  );
+  const technicalAccuracy = Math.min(
+    96,
+    Math.max(50, Math.round(58 + termRatio * 28 + lengthBonus * 0.5))
+  );
+  const executiveFluency = Math.min(
+    96,
+    Math.max(48, Math.round(62 + lengthBonus - phraseUpgrades.length * 6))
+  );
+  const overall = Math.round(
+    (technicalAccuracy + terminologyPrecision + executiveFluency) / 3
+  );
+
+  if (phraseUpgrades.length === 0 && missingTargetTerms.length > 0) {
+    phraseUpgrades.push({
+      userPhrase: words.slice(0, 4).join(" ") || "your opening phrase",
+      proReplacement: `Anchor explicitly on "${missingTargetTerms[0]}"`,
+      reason: `Integrating "${missingTargetTerms[0]}" sharpens your register for ${params.targetAudience}.`,
+    });
+  }
+
+  const summaryFeedback =
+    overall >= 75
+      ? `Strong professional framing—you captured ${usedTargetTerms.length} of ${params.targetTerms.length} target terms cleanly. ${
+          missingTargetTerms.length > 0
+            ? `Try weaving in "${missingTargetTerms[0]}" to push terminology precision into the 90s.`
+            : "Shadow the upgraded version once aloud to lock in cadence."
+        }`
+      : `Good intuitive foundation, but the phrasing still leans conversational. Integrate ${
+          missingTargetTerms.slice(0, 2).join(" and ") || "the target terms"
+        } and practice the upgraded version aloud below.`;
+
+  return {
+    scores: {
+      technicalAccuracy,
+      terminologyPrecision,
+      executiveFluency,
+      overall,
+    },
+    passed: overall >= 68,
+    summaryFeedback,
+    phraseUpgrades: phraseUpgrades.slice(0, 3),
+    upgradedProVersion: params.sampleProAnswer,
+    usedTargetTerms,
+    missingTargetTerms,
+  };
+}
+
+function buildFallbackSyllabus(params: {
+  combinedText: string;
+  sourceTitles: string[];
+  requestedTitle?: string;
+  targetPersona: string;
+  targetAudience: string;
+}): GeneratedSyllabus {
+  const paragraphs = params.combinedText
+    .split(/\n{2,}/)
+    .map((p) => p.trim())
+    .filter((p) => p.length > 40);
+
+  const unitCount = Math.min(4, Math.max(2, Math.ceil(paragraphs.length / 2)));
+  const perUnit = Math.max(1, Math.ceil(paragraphs.length / unitCount));
+
+  const title =
+    params.requestedTitle?.trim() ||
+    `${params.sourceTitles[0] || "Technical Mastery"} Fluency Track`;
+
+  // Extract capitalized multi-word or technical-looking keywords for fallback lexicon
+  const rawMatches =
+    params.combinedText.match(/\b[A-Z][a-zA-Z0-9-]{3,}(?:\s+[A-Z][a-zA-Z0-9-]{2,}){0,2}\b/g) ||
+    [];
+  const stopWords = new Set([
+    "The",
+    "This",
+    "That",
+    "When",
+    "With",
+    "From",
+    "Into",
+    "Your",
+    "Their",
+    "They",
+    "There",
+    "These",
+    "What",
+    "Which",
+    "Because",
+    "Although",
+    "However",
+  ]);
+  const uniqueTerms = Array.from(
+    new Set(rawMatches.filter((w) => !stopWords.has(w.split(" ")[0])))
+  ).slice(0, 10);
+
+  const units = Array.from({ length: unitCount }, (_, i) => {
+    const slice = paragraphs.slice(i * perUnit, (i + 1) * perUnit);
+    const excerpt = slice.join(" ").slice(0, 600) || params.combinedText.slice(0, 500);
+    const firstSentence = excerpt.split(/[.!?]/)[0]?.trim() || `Core Module ${i + 1}`;
+    const shortTitle =
+      firstSentence.split(/\s+/).slice(0, 6).join(" ").replace(/[,:;]+$/, "") ||
+      `Core Concepts — Part ${i + 1}`;
+
+    return {
+      orderIndex: i + 1,
+      title: shortTitle.length > 52 ? `${shortTitle.slice(0, 49)}...` : shortTitle,
+      summary: excerpt.slice(0, 180) + (excerpt.length > 180 ? "..." : ""),
+      laymanHook: `Understand the core plain-English mechanics behind ${shortTitle}.`,
+      technicalGoal: `Articulate ${shortTitle} with precision as a ${params.targetPersona} speaking to ${params.targetAudience}.`,
+      sourceExcerpt: excerpt,
+    };
+  });
+
+  const lexicon = (uniqueTerms.length ? uniqueTerms : ["Core Architecture", "Operational Trade-off", "Domain Precision", "System Reliability"]).map(
+    (term, idx) => ({
+      unitOrderIndex: (idx % unitCount) + 1,
+      term,
+      phoneticHint: "",
+      laymanEquivalent: `Everyday way of describing ${term}`,
+      technicalDefinition: `Key domain concept extracted from ${params.sourceTitles[0] || "your uploaded source"} relating to ${term}.`,
+      proUsageExample: `As a ${params.targetPersona}, we align our design around ${term} to give ${params.targetAudience} clear predictability.`,
+    })
+  );
+
+  return {
+    title,
+    description: `Structured 3-stage fluency track built from ${params.sourceTitles.join(", ")} for ${params.targetPersona} communication. (Add an OpenAI API key in Settings for full LLM-authored lessons.)`,
+    domain: "Custom Material",
+    accentToken: "teal",
+    units,
+    lexicon,
+  };
+}
