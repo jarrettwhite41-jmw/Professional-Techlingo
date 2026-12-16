@@ -2,18 +2,31 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
+  ArrowRight,
   CheckCircle2,
   Headphones,
   Pause,
   Play,
+  Plus,
   RotateCcw,
   SkipForward,
   Volume2,
 } from "lucide-react";
 import type { PimsleurData } from "@/lib/types";
-import { speakText, stopSpeaking } from "@/lib/client-audio";
+import {
+  computeComfortablePauseSeconds,
+  type PimsleurPaceMode,
+} from "@/lib/pimsleur-session";
+import { playCueTone, speakText, stopSpeaking } from "@/lib/client-audio";
 
 type Phase = "idle" | "narrating" | "speak_pause" | "modeling" | "shadow_pause" | "done";
+
+const PACE_MODES: Array<{ mode: PimsleurPaceMode; label: string }> = [
+  { mode: "relaxed", label: "Relaxed (+45%)" },
+  { mode: "standard", label: "Standard" },
+  { mode: "untimed", label: "Untimed" },
+  { mode: "brisk", label: "Brisk" },
+];
 
 export function PimsleurAudioPlayer({
   data,
@@ -25,24 +38,93 @@ export function PimsleurAudioPlayer({
   const [drillIdx, setDrillIdx] = useState(0);
   const [phase, setPhase] = useState<Phase>("idle");
   const [countdown, setCountdown] = useState(0);
+  const [isWaitingUntimed, setIsWaitingUntimed] = useState(false);
   const [speed, setSpeed] = useState(1.0);
+  const [paceMode, setPaceMode] = useState<PimsleurPaceMode>("relaxed");
   const [showModelText, setShowModelText] = useState(false);
 
   const cancelledRef = useRef(false);
+  const skipPauseRef = useRef(false);
+  const bonusSecondsRef = useRef(0);
+  const untimedResolverRef = useRef<(() => void) | null>(null);
+  const paceModeRef = useRef<PimsleurPaceMode>(paceMode);
+  const speedRef = useRef(speed);
+
+  useEffect(() => {
+    paceModeRef.current = paceMode;
+  }, [paceMode]);
+
+  useEffect(() => {
+    speedRef.current = speed;
+  }, [speed]);
+
   const drill = data.drills[drillIdx];
 
-  const sleepWithCountdown = useCallback(async (seconds: number) => {
-    for (let s = seconds; s > 0; s--) {
-      if (cancelledRef.current) return;
-      setCountdown(s);
-      await new Promise((r) => setTimeout(r, 1000));
+  const handleAddFiveSeconds = useCallback(() => {
+    if (paceModeRef.current === "untimed") return;
+    bonusSecondsRef.current += 5;
+    setCountdown((c) => c + 5);
+  }, []);
+
+  const handleDoneSpeaking = useCallback(() => {
+    skipPauseRef.current = true;
+    if (untimedResolverRef.current) {
+      const resolve = untimedResolverRef.current;
+      untimedResolverRef.current = null;
+      resolve();
     }
+  }, []);
+
+  const waitPause = useCallback(async (seconds: number) => {
+    if (seconds < 0) {
+      setIsWaitingUntimed(true);
+      setCountdown(0);
+      await new Promise<void>((resolve) => {
+        untimedResolverRef.current = resolve;
+      });
+      untimedResolverRef.current = null;
+      setIsWaitingUntimed(false);
+      return;
+    }
+
+    skipPauseRef.current = false;
+    bonusSecondsRef.current = 0;
+    let remaining = seconds;
+
+    while (remaining > 0) {
+      if (cancelledRef.current || skipPauseRef.current) break;
+      setCountdown(remaining);
+      for (let tick = 0; tick < 5; tick++) {
+        if (cancelledRef.current || skipPauseRef.current) break;
+        if (bonusSecondsRef.current > 0) {
+          remaining += bonusSecondsRef.current;
+          bonusSecondsRef.current = 0;
+          setCountdown(remaining);
+        }
+        await new Promise((r) => setTimeout(r, 200));
+      }
+      if (cancelledRef.current || skipPauseRef.current) break;
+      remaining -= 1;
+      if (bonusSecondsRef.current > 0) {
+        remaining += bonusSecondsRef.current;
+        bonusSecondsRef.current = 0;
+      }
+    }
+    skipPauseRef.current = false;
     setCountdown(0);
   }, []);
 
   const stopSession = useCallback(() => {
     cancelledRef.current = true;
+    skipPauseRef.current = true;
+    bonusSecondsRef.current = 0;
+    if (untimedResolverRef.current) {
+      const resolve = untimedResolverRef.current;
+      untimedResolverRef.current = null;
+      resolve();
+    }
     stopSpeaking();
+    setIsWaitingUntimed(false);
     setPhase("idle");
     setCountdown(0);
   }, []);
@@ -50,6 +132,7 @@ export function PimsleurAudioPlayer({
   useEffect(() => {
     return () => {
       cancelledRef.current = true;
+      untimedResolverRef.current?.();
       stopSpeaking();
     };
   }, []);
@@ -66,25 +149,49 @@ export function PimsleurAudioPlayer({
 
         // 1. Narrate prompt
         setPhase("narrating");
-        await speakText(current.narratorPrompt, { speed });
+        await speakText(current.narratorPrompt, { speed: speedRef.current });
         if (cancelledRef.current) return;
 
-        // 2. Hands-free pause for user to speak aloud
+        // 2. Generous word-count-scaled (or untimed) speaking pause
+        playCueTone("speak");
         setPhase("speak_pause");
-        await sleepWithCountdown(current.pauseSeconds || 7);
+        const speakSec = computeComfortablePauseSeconds(
+          {
+            kind: "guided_reply",
+            pauseSeconds: current.pauseSeconds || 12,
+            shadowSeconds: 7,
+            modelAnswer: current.modelProResponse,
+            spokenPrompt: current.narratorPrompt,
+          },
+          paceModeRef.current,
+          false
+        );
+        await waitPause(speakSec);
         if (cancelledRef.current) return;
 
         // 3. Model pro phrasing
         setShowModelText(true);
+        playCueTone("compare");
         setPhase("modeling");
         await speakText(`Listen and compare: ${current.modelProResponse}`, {
-          speed,
+          speed: speedRef.current,
         });
         if (cancelledRef.current) return;
 
-        // 4. Short shadow-and-repeat pause
+        // 4. Comfortable shadow-and-repeat pause
         setPhase("shadow_pause");
-        await sleepWithCountdown(4);
+        const shadowSec = computeComfortablePauseSeconds(
+          {
+            kind: "guided_reply",
+            pauseSeconds: current.pauseSeconds || 12,
+            shadowSeconds: 7,
+            modelAnswer: current.modelProResponse,
+            spokenPrompt: current.narratorPrompt,
+          },
+          paceModeRef.current,
+          true
+        );
+        await waitPause(shadowSec);
         if (cancelledRef.current) return;
       }
 
@@ -92,10 +199,11 @@ export function PimsleurAudioPlayer({
         setPhase("done");
       }
     },
-    [data.drills, sleepWithCountdown, speed]
+    [data.drills, waitPause]
   );
 
   const isRunning = phase !== "idle" && phase !== "done";
+  const isInPause = phase === "speak_pause" || phase === "shadow_pause";
 
   const phaseBanner = (() => {
     switch (phase) {
@@ -103,7 +211,9 @@ export function PimsleurAudioPlayer({
         return { label: "Listening to Prompt", tone: "text-[var(--accent-sky)]" };
       case "speak_pause":
         return {
-          label: `Speak Your Professional Answer Aloud (${countdown}s)`,
+          label: isWaitingUntimed
+            ? "Speak Your Professional Answer Aloud — Tap Done When Ready"
+            : `Speak Your Professional Answer Aloud (${countdown}s)`,
           tone: "text-amber-500",
         };
       case "modeling":
@@ -113,7 +223,9 @@ export function PimsleurAudioPlayer({
         };
       case "shadow_pause":
         return {
-          label: `Shadow & Repeat Aloud Now (${countdown}s)`,
+          label: isWaitingUntimed
+            ? "Shadow & Repeat Aloud — Tap Done When Ready"
+            : `Shadow & Repeat Aloud Now (${countdown}s)`,
           tone: "text-[var(--accent-emerald)]",
         };
       case "done":
@@ -131,13 +243,28 @@ export function PimsleurAudioPlayer({
           <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-[var(--accent-sky)]">
             <Headphones className="w-4 h-4" /> Hands-Free Pimsleur Fluency Loop
           </div>
-          <div className="flex items-center gap-1.5">
+          <div className="flex flex-wrap items-center gap-1.5">
+            {PACE_MODES.map((p) => (
+              <button
+                key={p.mode}
+                type="button"
+                onClick={() => setPaceMode(p.mode)}
+                className={`px-2.5 py-1 rounded-lg text-[11px] font-bold border transition-colors ${
+                  paceMode === p.mode
+                    ? "bg-[var(--accent-emerald)] text-white border-[var(--accent-emerald)]"
+                    : "bg-[var(--bg-elevated)] border-[var(--border-hairline)] text-[var(--text-muted)]"
+                }`}
+              >
+                {p.label}
+              </button>
+            ))}
+            <span className="w-px h-4 bg-[var(--border-hairline)] mx-1" />
             {[0.85, 1.0, 1.15].map((spd) => (
               <button
                 key={spd}
                 type="button"
                 onClick={() => setSpeed(spd)}
-                className={`px-2.5 py-1 rounded-lg font-mono text-xs font-semibold border transition-colors ${
+                className={`px-2 py-1 rounded-lg font-mono text-[11px] font-semibold border transition-colors ${
                   speed === spd
                     ? "bg-[var(--accent-emerald-soft)] border-[var(--accent-emerald)] text-[var(--accent-emerald)]"
                     : "bg-[var(--bg-elevated)] border-[var(--border-hairline)] text-[var(--text-muted)]"
@@ -193,6 +320,28 @@ export function PimsleurAudioPlayer({
           <p className={`text-sm font-bold tracking-tight ${phaseBanner.tone}`}>
             {phaseBanner.label}
           </p>
+
+          {isInPause && (
+            <div className="flex flex-wrap items-center justify-center gap-2">
+              {!isWaitingUntimed && (
+                <button
+                  type="button"
+                  onClick={handleAddFiveSeconds}
+                  className="btn-tactile inline-flex items-center gap-1 px-3.5 py-1.5 rounded-xl text-xs font-bold bg-amber-500/15 text-amber-600 dark:text-amber-300 border border-amber-500/35"
+                >
+                  <Plus className="w-3.5 h-3.5" /> +5s More Time
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={handleDoneSpeaking}
+                className="btn-tactile inline-flex items-center gap-1.5 px-4 py-1.5 rounded-xl text-xs font-bold bg-[var(--accent-emerald)] text-white"
+              >
+                {phase === "shadow_pause" ? "Next Drill" : "Done Speaking · Hear Model"}
+                <ArrowRight className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          )}
 
           {drill && phase !== "done" && (
             <div className="max-w-xl mx-auto space-y-3 pt-1">

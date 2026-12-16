@@ -2,12 +2,14 @@ import { NextResponse } from "next/server";
 import { asc, eq } from "drizzle-orm";
 import { getDb } from "@/db";
 import { courses, lexiconTerms } from "@/db/schema";
+import { estimateMemoryStrength } from "@/lib/srs";
 
 export async function GET(request: Request) {
   try {
     const db = await getDb();
     const { searchParams } = new URL(request.url);
     const courseIdParam = searchParams.get("courseId");
+    const sortParam = searchParams.get("sort") || "alpha";
     const q = (searchParams.get("q") || "").trim().toLowerCase();
 
     const allCourses = await db.select().from(courses);
@@ -24,7 +26,8 @@ export async function GET(request: Request) {
           .from(lexiconTerms)
           .orderBy(asc(lexiconTerms.term));
 
-    const filtered = rawTerms
+    const now = new Date();
+    let filtered = rawTerms
       .filter((t) => {
         if (!q) return true;
         return (
@@ -37,7 +40,14 @@ export async function GET(request: Request) {
         ...t,
         courseTitle: courseMap.get(t.courseId)?.title || "Course",
         courseDomain: courseMap.get(t.courseId)?.domain || "General",
+        memoryStrength: estimateMemoryStrength(t, now),
       }));
+
+    if (sortParam === "decay") {
+      filtered = filtered.sort(
+        (a, b) => a.memoryStrength.recallPct - b.memoryStrength.recallPct
+      );
+    }
 
     return NextResponse.json({
       terms: filtered,

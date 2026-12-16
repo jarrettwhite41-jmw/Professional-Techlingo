@@ -4,7 +4,7 @@ import { getDb } from "@/db";
 import { courses, lexiconTerms, units } from "@/db/schema";
 import { extractAiKeyOverrides } from "@/lib/ai";
 import { generatePimsleurChapter } from "@/lib/pimsleur-session";
-import { getOrCreateProfile } from "@/lib/srs";
+import { estimateMemoryStrength, getOrCreateProfile } from "@/lib/srs";
 
 export async function POST(request: Request) {
   try {
@@ -87,12 +87,18 @@ export async function POST(request: Request) {
       focusTermsSlice.map((t) => t.term.toLowerCase())
     );
 
+    const now = new Date();
     const spiralTerms = courseTerms
       .filter(
         (t) =>
           !focusTermNames.has(t.term.toLowerCase()) &&
           (prevSet.has(t.term.toLowerCase()) ||
             (t.unitId !== null && earlierUnitIds.has(t.unitId)))
+      )
+      .sort(
+        (a, b) =>
+          estimateMemoryStrength(a, now).recallPct -
+          estimateMemoryStrength(b, now).recallPct
       )
       .slice(0, 4);
 

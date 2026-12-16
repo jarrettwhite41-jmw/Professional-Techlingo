@@ -313,7 +313,12 @@ export function Stage2Player({
       <div className="studio-card rounded-2xl p-6 space-y-5">
         {exercise.type === "term_match" && (
           <>
-            <h2 className="text-lg font-bold tracking-tight">{exercise.prompt}</h2>
+            <div>
+              <span className="inline-block px-2 py-0.5 rounded bg-[var(--accent-sky-soft)] text-[var(--accent-sky)] font-mono text-[10px] font-bold uppercase tracking-wider mb-1.5">
+                Tier 1 · Recognition
+              </span>
+              <h2 className="text-lg font-bold tracking-tight">{exercise.prompt}</h2>
+            </div>
             <TermMatchBlock
               exercise={exercise}
               onSolved={(mistakes) => {
@@ -335,7 +340,10 @@ export function Stage2Player({
         {exercise.type === "fill_precision" && (
           <>
             <div>
-              <span className="text-[11px] font-bold uppercase tracking-wider text-[var(--text-muted)]">
+              <span className="inline-block px-2 py-0.5 rounded bg-amber-500/15 text-amber-600 dark:text-amber-400 font-mono text-[10px] font-bold uppercase tracking-wider mb-1.5">
+                Tier 2 · Guided Production
+              </span>
+              <span className="block text-[11px] font-bold uppercase tracking-wider text-[var(--text-muted)]">
                 Fill the Precision Gap
               </span>
               <h2 className="text-lg sm:text-xl font-bold tracking-tight mt-1 leading-relaxed">
@@ -415,7 +423,10 @@ export function Stage2Player({
         {exercise.type === "layman_to_pro" && (
           <div className="space-y-4">
             <div>
-              <span className="text-[11px] font-bold uppercase tracking-wider text-[var(--accent-emerald)]">
+              <span className="inline-block px-2 py-0.5 rounded bg-[var(--accent-emerald-soft)] text-[var(--accent-emerald)] font-mono text-[10px] font-bold uppercase tracking-wider mb-1.5">
+                Tier 3 · Free Spoken Production
+              </span>
+              <span className="block text-[11px] font-bold uppercase tracking-wider text-[var(--accent-emerald)]">
                 Spoken / Written Register Upgrade
               </span>
               <p className="text-xs text-[var(--text-secondary)] mt-1">

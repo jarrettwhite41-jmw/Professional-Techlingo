@@ -2,17 +2,23 @@
 
 import { useCallback, useEffect, useState } from "react";
 import {
+  Activity,
   Award,
   CheckCircle2,
   Clock,
   Flame,
+  Mic,
   Repeat,
   RotateCcw,
   Volume2,
   Zap,
 } from "lucide-react";
 import { AppShell, type ProfileSummary } from "@/components/AppShell";
+import { SpeakOrTypeInput } from "@/components/SpeakOrTypeInput";
+import { RegisterCoachingCard } from "@/components/RegisterCoachingCard";
 import { apiFetch, speakText } from "@/lib/client-audio";
+import type { MemoryStrength } from "@/lib/srs";
+import type { CoachingEvaluation } from "@/lib/types";
 
 interface SrsCard {
   id: number;
@@ -24,6 +30,9 @@ interface SrsCard {
   masteryLevel: number;
   intervalDays: number;
   courseTitle: string;
+  targetPersona?: string;
+  targetAudience?: string;
+  memoryStrength?: MemoryStrength;
 }
 
 interface LightningQuestion {
@@ -44,7 +53,11 @@ export default function ReviewPage() {
   const [queue, setQueue] = useState<SrsCard[]>([]);
   const [isAllCaughtUp, setIsAllCaughtUp] = useState(false);
   const [cardIdx, setCardIdx] = useState(0);
+  const [srsMode, setSrsMode] = useState<"production" | "quick_flip">("production");
   const [revealed, setRevealed] = useState(false);
+  const [userSentence, setUserSentence] = useState("");
+  const [isEvaluating, setIsEvaluating] = useState(false);
+  const [evaluation, setEvaluation] = useState<CoachingEvaluation | null>(null);
   const [srsReviewed, setSrsReviewed] = useState(0);
   const [loadingSrs, setLoadingSrs] = useState(true);
 
@@ -77,6 +90,8 @@ export default function ReviewPage() {
       setIsAllCaughtUp(Boolean(srsJson.isAllCaughtUp));
       setCardIdx(0);
       setRevealed(false);
+      setUserSentence("");
+      setEvaluation(null);
       if (profJson.profile) setProfile(profJson.profile);
     } finally {
       setLoadingSrs(false);
@@ -129,6 +144,34 @@ export default function ReviewPage() {
     return () => clearTimeout(timer);
   }, [blitzActive, secondsLeft, finishBlitz, correctCount, answeredCount]);
 
+  const handleEvaluateSpokenSrs = async () => {
+    const card = queue[cardIdx];
+    if (!card || userSentence.trim().length < 3) return;
+    setIsEvaluating(true);
+    try {
+      const res = await apiFetch("/api/coach/evaluate", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          context: `Active spoken production review for ${card.courseTitle}. Use the target term naturally in a workplace sentence.`,
+          laymanPrompt: card.laymanEquivalent,
+          userResponse: userSentence,
+          targetTerms: [card.term],
+          sampleProAnswer: card.proUsageExample,
+          targetPersona: card.targetPersona || "Senior Domain Practitioner",
+          targetAudience: card.targetAudience || "Cross-Functional Stakeholders",
+        }),
+      });
+      const json = (await res.json()) as { evaluation?: CoachingEvaluation };
+      if (json.evaluation) {
+        setEvaluation(json.evaluation);
+        setRevealed(true);
+      }
+    } finally {
+      setIsEvaluating(false);
+    }
+  };
+
   const handleGradeSrs = async (quality: number) => {
     const card = queue[cardIdx];
     if (!card) return;
@@ -142,6 +185,8 @@ export default function ReviewPage() {
 
     setSrsReviewed((c) => c + 1);
     setRevealed(false);
+    setUserSentence("");
+    setEvaluation(null);
     if (cardIdx + 1 < queue.length) {
       setCardIdx((i) => i + 1);
     } else {
@@ -194,8 +239,8 @@ export default function ReviewPage() {
               Retention &amp; Speed Drills
             </h1>
             <p className="text-sm text-[var(--text-secondary)] mt-1">
-              Lock terminology into active spoken recall with SM-2 intervals and
-              60-second precision sprints.
+              Ordered by Half-Life memory decay—rescue fading terms with active
+              spoken production or 60-second precision sprints.
             </p>
           </div>
           <div className="flex items-center gap-2">
@@ -226,34 +271,103 @@ export default function ReviewPage() {
           </div>
         </div>
 
-        {/* TAB 1: SM-2 SPACED REPETITION */}
+        {/* TAB 1: SM-2 + HALF-LIFE SPACED REPETITION */}
         {tab === "srs" && (
           <div className="space-y-4">
+            {/* Production vs Quick Flip Mode Switch */}
+            <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 rounded-xl studio-surface text-xs">
+              <span className="font-semibold text-[var(--text-secondary)]">
+                Recall Depth (Bridge Recognition → Production):
+              </span>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  id="srs-mode-production"
+                  onClick={() => setSrsMode("production")}
+                  className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-lg font-bold border ${
+                    srsMode === "production"
+                      ? "bg-[var(--accent-emerald)] text-white border-[var(--accent-emerald)]"
+                      : "bg-[var(--bg-surface)] border-[var(--border-hairline)] text-[var(--text-secondary)]"
+                  }`}
+                >
+                  <Mic className="w-3 h-3" /> Spoken Production
+                </button>
+                <button
+                  type="button"
+                  id="srs-mode-quickflip"
+                  onClick={() => setSrsMode("quick_flip")}
+                  className={`px-3 py-1 rounded-lg font-bold border ${
+                    srsMode === "quick_flip"
+                      ? "bg-[var(--accent-emerald)] text-white border-[var(--accent-emerald)]"
+                      : "bg-[var(--bg-surface)] border-[var(--border-hairline)] text-[var(--text-secondary)]"
+                  }`}
+                >
+                  Quick Flip
+                </button>
+              </div>
+            </div>
+
             {loadingSrs ? (
               <div className="h-64 rounded-2xl studio-surface animate-pulse" />
             ) : currentCard ? (
               <div className="studio-card rounded-2xl p-6 sm:p-8 space-y-6">
-                <div className="flex items-center justify-between text-xs text-[var(--text-muted)]">
+                <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[var(--text-muted)]">
                   <span>
                     {currentCard.courseTitle} · Card {cardIdx + 1} of{" "}
                     {queue.length}
                   </span>
-                  <span className="font-mono font-semibold text-[var(--accent-emerald)]">
-                    Mastery {currentCard.masteryLevel}%
-                  </span>
+                  <div className="flex items-center gap-2">
+                    {currentCard.memoryStrength && (
+                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-500/12 text-amber-600 dark:text-amber-400 font-mono text-[11px] font-semibold">
+                        <Activity className="w-3 h-3" />
+                        Recall {currentCard.memoryStrength.recallPct}% · h=
+                        {currentCard.memoryStrength.halfLifeDays}d
+                      </span>
+                    )}
+                    <span className="font-mono font-semibold text-[var(--accent-emerald)]">
+                      Mastery {currentCard.masteryLevel}%
+                    </span>
+                  </div>
                 </div>
 
                 {/* Front of Card: Layman Cue */}
                 <div className="p-5 rounded-2xl bg-[var(--bg-elevated)] border border-[var(--border-hairline)] space-y-2 text-center">
                   <span className="text-[11px] font-bold uppercase tracking-wider text-amber-600 dark:text-amber-400">
-                    Say the Professional Term &amp; Example Sentence Aloud
+                    {srsMode === "production"
+                      ? "Tier 3 Production · Speak or Write a Live Workplace Sentence for This Concept"
+                      : "Say the Professional Term & Example Sentence Aloud"}
                   </span>
                   <h2 className="text-lg sm:text-xl font-bold tracking-tight">
                     &ldquo;{currentCard.laymanEquivalent}&rdquo;
                   </h2>
                 </div>
 
-                {!revealed ? (
+                {/* Spoken Production Input before reveal */}
+                {srsMode === "production" && !revealed && (
+                  <div className="space-y-3">
+                    <SpeakOrTypeInput
+                      value={userSentence}
+                      onChange={setUserSentence}
+                      onSubmit={handleEvaluateSpokenSrs}
+                      isSubmitting={isEvaluating}
+                      placeholder="Say or type how you'd express this professionally in a meeting..."
+                      submitLabel="Check Spoken Production"
+                      inputId="srs-production-input"
+                    />
+                    <div className="flex justify-center">
+                      <button
+                        type="button"
+                        id="srs-reveal-btn"
+                        onClick={() => setRevealed(true)}
+                        className="text-xs font-semibold text-[var(--text-muted)] hover:text-[var(--text-primary)] underline"
+                      >
+                        Skip coaching &amp; reveal answer directly
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                {srsMode === "quick_flip" && !revealed && (
                   <div className="flex justify-center pt-2">
                     <button
                       type="button"
@@ -264,8 +378,12 @@ export default function ReviewPage() {
                       Reveal Technical Term &amp; Audio
                     </button>
                   </div>
-                ) : (
+                )}
+
+                {revealed && (
                   <div className="space-y-5">
+                    {evaluation && <RegisterCoachingCard evaluation={evaluation} />}
+
                     <div className="p-5 rounded-2xl bg-teal-500/[0.07] border border-teal-500/25 space-y-3">
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <div>
@@ -300,7 +418,7 @@ export default function ReviewPage() {
 
                     <div className="space-y-2">
                       <span className="block text-center text-xs font-semibold text-[var(--text-muted)]">
-                        How effortlessly did you recall &amp; say it?
+                        How effortlessly did you recall &amp; say it? (Updates memory half-life)
                       </span>
                       <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
                         <button
@@ -343,8 +461,8 @@ export default function ReviewPage() {
                   Review Session Complete ({srsReviewed} cards reinforced)
                 </h2>
                 <p className="text-sm text-[var(--text-secondary)]">
-                  Your SM-2 memory intervals have been updated. Ready for a
-                  60-second precision sprint?
+                  Your memory half-lives and SM-2 intervals have been extended.
+                  Ready for a 60-second precision sprint?
                 </p>
                 <div className="flex justify-center gap-3">
                   <button

@@ -2,7 +2,11 @@ import { NextResponse } from "next/server";
 import { asc, eq, lte } from "drizzle-orm";
 import { getDb } from "@/db";
 import { courses, lexiconTerms } from "@/db/schema";
-import { calculateNextSrs, recordPracticeAndAwardXp } from "@/lib/srs";
+import {
+  calculateNextSrs,
+  estimateMemoryStrength,
+  recordPracticeAndAwardXp,
+} from "@/lib/srs";
 
 export async function GET() {
   try {
@@ -16,24 +20,36 @@ export async function GET() {
       .from(lexiconTerms)
       .where(lte(lexiconTerms.nextReviewAt, now))
       .orderBy(asc(lexiconTerms.nextReviewAt))
-      .limit(15);
+      .limit(25);
 
     const isAllCaughtUp = due.length === 0;
     if (isAllCaughtUp) {
-      // Offer lowest-mastery practice cards even when queue is caught up
+      // Offer lowest-recall / lowest-mastery practice cards even when queue is caught up
       due = await db
         .select()
         .from(lexiconTerms)
         .orderBy(asc(lexiconTerms.masteryLevel))
-        .limit(8);
+        .limit(15);
     }
+
+    // Half-Life Regression & Birdbrain priority: surface terms with lowest predicted recall first
+    const enriched = due
+      .map((t) => {
+        const course = courseMap.get(t.courseId);
+        return {
+          ...t,
+          courseTitle: course?.title || "Course",
+          targetPersona: course?.targetPersona || "Senior Domain Practitioner",
+          targetAudience: course?.targetAudience || "Cross-Functional Stakeholders",
+          memoryStrength: estimateMemoryStrength(t, now),
+        };
+      })
+      .sort((a, b) => a.memoryStrength.recallPct - b.memoryStrength.recallPct)
+      .slice(0, isAllCaughtUp ? 8 : 15);
 
     return NextResponse.json({
       isAllCaughtUp,
-      queue: due.map((t) => ({
-        ...t,
-        courseTitle: courseMap.get(t.courseId)?.title || "Course",
-      })),
+      queue: enriched,
     });
   } catch (error) {
     return NextResponse.json(

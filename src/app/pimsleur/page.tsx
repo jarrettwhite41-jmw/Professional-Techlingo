@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
+  ArrowRight,
   Award,
   Bell,
   BellOff,
@@ -15,13 +16,23 @@ import {
   Loader2,
   Pause,
   Play,
+  Plus,
   RotateCcw,
   SkipBack,
   SkipForward,
+  ThumbsDown,
+  ThumbsUp,
   Volume2,
 } from "lucide-react";
 import { AppShell, type ProfileSummary } from "@/components/AppShell";
-import type { PimsleurBeat, PimsleurChapter } from "@/lib/pimsleur-session";
+import {
+  computeBackchainStepPauseSeconds,
+  computeComfortablePauseSeconds,
+  type PimsleurBeat,
+  type PimsleurChapter,
+  type PimsleurPaceMode,
+  type RecallIntervalTag,
+} from "@/lib/pimsleur-session";
 import {
   apiFetch,
   playCueTone,
@@ -40,6 +51,8 @@ type BeatStage =
   | "idle"
   | "speaking_partner"
   | "speaking_prompt"
+  | "backchain_speak"
+  | "backchain_pause"
   | "speak_pause"
   | "speaking_model"
   | "shadow_pause"
@@ -51,6 +64,64 @@ const DURATION_OPTIONS = [
   { minutes: 20, chapters: 4, label: "20 min", desc: "4 chapters · Classic Pimsleur build & spiral" },
   { minutes: 30, chapters: 6, label: "30 min", desc: "6 chapters · Full daily immersion episode" },
 ];
+
+const PACE_OPTIONS: Array<{
+  mode: PimsleurPaceMode;
+  label: string;
+  shortLabel: string;
+  desc: string;
+}> = [
+  {
+    mode: "relaxed",
+    label: "Relaxed (+45% time)",
+    shortLabel: "Relaxed",
+    desc: "Extra unhurried pauses scaled to sentence length",
+  },
+  {
+    mode: "standard",
+    label: "Standard",
+    shortLabel: "Standard",
+    desc: "Comfortable dynamic pauses (8–16s+)",
+  },
+  {
+    mode: "untimed",
+    label: "Untimed (Tap Ready)",
+    shortLabel: "Untimed",
+    desc: "Waits until you tap Done Speaking or press Space",
+  },
+  {
+    mode: "brisk",
+    label: "Brisk (-25%)",
+    shortLabel: "Brisk",
+    desc: "Snappier conversational pace for review days",
+  },
+];
+
+const RECALL_BADGE: Record<
+  RecallIntervalTag,
+  { label: string; cls: string }
+> = {
+  new: {
+    label: "New Phrase",
+    cls: "bg-[var(--accent-sky-soft)] text-[var(--accent-sky)]",
+  },
+  "25s_recall": {
+    label: "25s Recall",
+    cls: "bg-[var(--accent-emerald-soft)] text-[var(--accent-emerald)]",
+  },
+  "2m_recall": {
+    label: "2m Recall",
+    cls: "bg-teal-500/15 text-teal-600 dark:text-teal-400",
+  },
+  "10m_spiral": {
+    label: "10m Spiral",
+    cls: "bg-amber-500/15 text-amber-600 dark:text-amber-400",
+  },
+  prior_day: {
+    label: "Prior Day Spiral",
+    cls: "bg-amber-500/15 text-amber-600 dark:text-amber-400",
+  },
+};
 
 function formatClock(totalSeconds: number): string {
   const m = Math.floor(totalSeconds / 60);
@@ -64,8 +135,9 @@ export default function PimsleurStudioPage() {
   const [selectedCourseId, setSelectedCourseId] = useState<number | null>(null);
   const [dayNumber, setDayNumber] = useState<number>(1);
 
-  // Setup state
+  // Setup state (default to Relaxed so speaking never feels rushed!)
   const [durationMinutes, setDurationMinutes] = useState<number>(20);
+  const [paceMode, setPaceMode] = useState<PimsleurPaceMode>("relaxed");
   const [followAlong, setFollowAlong] = useState(true);
   const [chimesEnabled, setChimesEnabled] = useState(true);
   const [speed, setSpeed] = useState(1.0);
@@ -77,9 +149,15 @@ export default function PimsleurStudioPage() {
   const [loadingChapter, setLoadingChapter] = useState<number | null>(null);
   const [activeChapterNum, setActiveChapterNum] = useState(1);
   const [activeBeatIdx, setActiveBeatIdx] = useState(0);
+  const [activeBackchainIdx, setActiveBackchainIdx] = useState<number | null>(null);
   const [beatStage, setBeatStage] = useState<BeatStage>("idle");
   const [countdown, setCountdown] = useState(0);
+  const [isWaitingUntimed, setIsWaitingUntimed] = useState(false);
   const [revealedBeatIds, setRevealedBeatIds] = useState<Set<string>>(new Set());
+  // Pimsleur 80% Mastery Rule self-ratings per beat id
+  const [beatRatings, setBeatRatings] = useState<
+    Record<string, "nailed" | "replay">
+  >({});
   const [elapsedSeconds, setElapsedSeconds] = useState(0);
   const [xpAwarded, setXpAwarded] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -88,12 +166,16 @@ export default function PimsleurStudioPage() {
     DURATION_OPTIONS.find((d) => d.minutes === durationMinutes)?.chapters ?? 4;
 
   const cancelledRef = useRef(false);
+  const skipPauseRef = useRef(false);
+  const bonusSecondsRef = useRef(0);
+  const untimedResolverRef = useRef<(() => void) | null>(null);
   const chaptersRef = useRef<Record<number, PimsleurChapter>>({});
   const prefetchPromisesRef = useRef<
     Record<number, Promise<PimsleurChapter | null> | undefined>
   >({});
   const speedRef = useRef(speed);
   const chimesRef = useRef(chimesEnabled);
+  const paceModeRef = useRef<PimsleurPaceMode>(paceMode);
 
   useEffect(() => {
     speedRef.current = speed;
@@ -102,6 +184,10 @@ export default function PimsleurStudioPage() {
   useEffect(() => {
     chimesRef.current = chimesEnabled;
   }, [chimesEnabled]);
+
+  useEffect(() => {
+    paceModeRef.current = paceMode;
+  }, [paceMode]);
 
   useEffect(() => {
     chaptersRef.current = chapters;
@@ -127,6 +213,7 @@ export default function PimsleurStudioPage() {
     return () => {
       active = false;
       cancelledRef.current = true;
+      untimedResolverRef.current?.();
       stopSpeaking();
     };
   }, [loadOverview]);
@@ -134,9 +221,16 @@ export default function PimsleurStudioPage() {
   const selectedCourse =
     courses.find((c) => c.id === selectedCourseId) || courses[0] || null;
 
+  const isInPauseStage =
+    beatStage === "speak_pause" ||
+    beatStage === "shadow_pause" ||
+    beatStage === "backchain_pause";
+
   const isPlaying =
     beatStage === "speaking_partner" ||
     beatStage === "speaking_prompt" ||
+    beatStage === "backchain_speak" ||
+    beatStage === "backchain_pause" ||
     beatStage === "speak_pause" ||
     beatStage === "speaking_model" ||
     beatStage === "shadow_pause" ||
@@ -147,6 +241,37 @@ export default function PimsleurStudioPage() {
     const id = setInterval(() => setElapsedSeconds((s) => s + 1), 1000);
     return () => clearInterval(id);
   }, [isPlaying]);
+
+  const handleAddFiveSeconds = useCallback(() => {
+    if (paceModeRef.current === "untimed") return;
+    bonusSecondsRef.current += 5;
+    setCountdown((c) => c + 5);
+  }, []);
+
+  const handleDoneSpeaking = useCallback(() => {
+    skipPauseRef.current = true;
+    if (untimedResolverRef.current) {
+      const resolve = untimedResolverRef.current;
+      untimedResolverRef.current = null;
+      resolve();
+    }
+  }, []);
+
+  // Spacebar shortcut during speaking pauses to advance immediately when ready
+  useEffect(() => {
+    if (phase !== "player" || !isInPauseStage) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.code !== "Space") return;
+      const tag = (e.target as HTMLElement | null)?.tagName;
+      if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || tag === "BUTTON") {
+        return;
+      }
+      e.preventDefault();
+      handleDoneSpeaking();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [handleDoneSpeaking, isInPauseStage, phase]);
 
   const fetchChapter = useCallback(
     async (
@@ -204,18 +329,57 @@ export default function PimsleurStudioPage() {
     []
   );
 
-  const sleepCountdown = useCallback(async (seconds: number) => {
-    for (let s = seconds; s > 0; s--) {
-      if (cancelledRef.current) return;
-      setCountdown(s);
-      await new Promise((r) => setTimeout(r, 1000));
+  const waitPause = useCallback(async (seconds: number) => {
+    if (seconds < 0) {
+      setIsWaitingUntimed(true);
+      setCountdown(0);
+      await new Promise<void>((resolve) => {
+        untimedResolverRef.current = resolve;
+      });
+      untimedResolverRef.current = null;
+      setIsWaitingUntimed(false);
+      return;
     }
+
+    skipPauseRef.current = false;
+    bonusSecondsRef.current = 0;
+    let remaining = seconds;
+
+    while (remaining > 0) {
+      if (cancelledRef.current || skipPauseRef.current) break;
+      setCountdown(remaining);
+      for (let tick = 0; tick < 5; tick++) {
+        if (cancelledRef.current || skipPauseRef.current) break;
+        if (bonusSecondsRef.current > 0) {
+          remaining += bonusSecondsRef.current;
+          bonusSecondsRef.current = 0;
+          setCountdown(remaining);
+        }
+        await new Promise((r) => setTimeout(r, 200));
+      }
+      if (cancelledRef.current || skipPauseRef.current) break;
+      remaining -= 1;
+      if (bonusSecondsRef.current > 0) {
+        remaining += bonusSecondsRef.current;
+        bonusSecondsRef.current = 0;
+      }
+    }
+    skipPauseRef.current = false;
     setCountdown(0);
   }, []);
 
   const stopPlayback = useCallback(() => {
     cancelledRef.current = true;
+    skipPauseRef.current = true;
+    bonusSecondsRef.current = 0;
+    if (untimedResolverRef.current) {
+      const resolve = untimedResolverRef.current;
+      untimedResolverRef.current = null;
+      resolve();
+    }
     stopSpeaking();
+    setIsWaitingUntimed(false);
+    setActiveBackchainIdx(null);
     setBeatStage("idle");
     setCountdown(0);
   }, []);
@@ -306,6 +470,7 @@ export default function PimsleurStudioPage() {
           if (cancelledRef.current) return;
           const beat: PimsleurBeat = chapter.beats[bIdx];
           setActiveBeatIdx(bIdx);
+          setActiveBackchainIdx(null);
 
           // 1. If Maya speaks a live conversational line right before your turn, play Maya first!
           if (beat.partnerLine && beat.partnerLine.trim()) {
@@ -331,11 +496,41 @@ export default function PimsleurStudioPage() {
           });
           if (cancelledRef.current) return;
 
-          // 3. Timed pause for learner to respond aloud
-          if (beat.pauseSeconds > 0) {
+          // 2b. True Pimsleur End-to-Start Back-Chaining when present
+          if (beat.backchainSteps && beat.backchainSteps.length >= 2) {
+            for (let bcIdx = 0; bcIdx < beat.backchainSteps.length; bcIdx++) {
+              if (cancelledRef.current) return;
+              const chunk = beat.backchainSteps[bcIdx];
+              setActiveBackchainIdx(bcIdx);
+              setBeatStage("backchain_speak");
+              await speakText(chunk, {
+                speed: Math.max(0.85, speedRef.current * 0.95),
+                pitch: 0.94,
+              });
+              if (cancelledRef.current) return;
+
+              const chunkPause = computeBackchainStepPauseSeconds(
+                chunk,
+                paceModeRef.current
+              );
+              if (chimesRef.current) playCueTone("speak");
+              setBeatStage("backchain_pause");
+              await waitPause(chunkPause);
+              if (cancelledRef.current) return;
+            }
+            setActiveBackchainIdx(null);
+          }
+
+          // 3. Generous dynamic (or untimed) pause for learner to respond aloud
+          const speakSeconds = computeComfortablePauseSeconds(
+            beat,
+            paceModeRef.current,
+            false
+          );
+          if (speakSeconds !== 0) {
             if (chimesRef.current) playCueTone("speak");
             setBeatStage("speak_pause");
-            await sleepCountdown(beat.pauseSeconds);
+            await waitPause(speakSeconds);
             if (cancelledRef.current) return;
           }
 
@@ -350,10 +545,14 @@ export default function PimsleurStudioPage() {
             });
             if (cancelledRef.current) return;
 
-            const shadowSec = beat.shadowSeconds ?? 4;
-            if (shadowSec > 0) {
+            const shadowSec = computeComfortablePauseSeconds(
+              beat,
+              paceModeRef.current,
+              true
+            );
+            if (shadowSec !== 0) {
               setBeatStage("shadow_pause");
-              await sleepCountdown(shadowSec);
+              await waitPause(shadowSec);
               if (cancelledRef.current) return;
             }
           }
@@ -370,8 +569,8 @@ export default function PimsleurStudioPage() {
       fetchChapter,
       finishEpisode,
       selectedCourseId,
-      sleepCountdown,
       totalChapters,
+      waitPause,
     ]
   );
 
@@ -382,9 +581,11 @@ export default function PimsleurStudioPage() {
     prefetchPromisesRef.current = {};
     setChapters({});
     setRevealedBeatIds(new Set());
+    setBeatRatings({});
     setElapsedSeconds(0);
     setActiveChapterNum(1);
     setActiveBeatIdx(0);
+    setActiveBackchainIdx(null);
     setPlayerTab("audio");
     setXpAwarded(null);
     setLoadingChapter(1);
@@ -430,6 +631,33 @@ export default function PimsleurStudioPage() {
     void playFromPosition(chNum, beatIdx);
   };
 
+  const rateBeat = (beatId: string, rating: "nailed" | "replay") => {
+    setBeatRatings((prev) => ({ ...prev, [beatId]: rating }));
+  };
+
+  // Compute Pimsleur 80% Mastery Readiness stats
+  const ratedValues = Object.values(beatRatings);
+  const nailedCount = ratedValues.filter((r) => r === "nailed").length;
+  const replayCount = ratedValues.filter((r) => r === "replay").length;
+  const masteryPct =
+    ratedValues.length > 0
+      ? Math.round((nailedCount / ratedValues.length) * 100)
+      : 100;
+  const meetsPimsleurThreshold = masteryPct >= 80;
+
+  const firstWeakBeatLocation = (() => {
+    for (let chNum = 1; chNum <= totalChapters; chNum++) {
+      const ch = chapters[chNum];
+      if (!ch) continue;
+      for (let idx = 0; idx < ch.beats.length; idx++) {
+        if (beatRatings[ch.beats[idx].id] === "replay") {
+          return { chNum, beatIdx: idx };
+        }
+      }
+    }
+    return null;
+  })();
+
   const stageBanner = (() => {
     switch (beatStage) {
       case "speaking_partner":
@@ -442,9 +670,23 @@ export default function PimsleurStudioPage() {
           label: `${activeBeat?.speakerLabel || "Coach"} Speaking...`,
           cls: "text-[var(--accent-sky)]",
         };
+      case "backchain_speak":
+        return {
+          label: "End-to-Start Back-Chaining — Listen to Chunk",
+          cls: "text-[var(--accent-sky)]",
+        };
+      case "backchain_pause":
+        return {
+          label: isWaitingUntimed
+            ? "Repeat This Chunk Aloud — Tap Done When Ready"
+            : `Repeat This Chunk Aloud (${countdown}s)`,
+          cls: "text-amber-500",
+        };
       case "speak_pause":
         return {
-          label: `Your Turn — Reply Naturally Aloud (${countdown}s)`,
+          label: isWaitingUntimed
+            ? "Your Turn — Speak Aloud at Your Own Pace (Tap Done or Press Space)"
+            : `Your Turn — Reply Naturally Aloud (${countdown}s)`,
           cls: "text-amber-500",
         };
       case "speaking_model":
@@ -454,7 +696,9 @@ export default function PimsleurStudioPage() {
         };
       case "shadow_pause":
         return {
-          label: `Shadow & Repeat Aloud (${countdown}s)`,
+          label: isWaitingUntimed
+            ? "Shadow & Repeat Aloud — Tap Done When Ready"
+            : `Shadow & Repeat Aloud (${countdown}s)`,
           cls: "text-[var(--accent-emerald)]",
         };
       case "loading_next":
@@ -484,10 +728,10 @@ export default function PimsleurStudioPage() {
                 Pimsleur Conversational Audio &amp; Study Booklet
               </h1>
               <p className="text-sm text-[var(--text-secondary)] mt-1">
-                Acquire technical fluency like a new language: one continuous
-                conversation per episode, slowly building 3 core phrases across
-                varied sentences while carrying forward earlier days—plus a
-                Read-Aloud Study Booklet.
+                Built on Paul Pimsleur&apos;s four pillars: active spoken
+                anticipation, graduated interval recall (25s → 2m → 10m → prior
+                day), end-to-start back-chaining, and a decoupled Read-Aloud
+                Study Booklet.
               </p>
             </div>
 
@@ -536,7 +780,7 @@ export default function PimsleurStudioPage() {
                         <option key={u.id} value={u.orderIndex}>
                           Day {u.orderIndex}: {u.title}
                           {u.orderIndex > 1
-                            ? ` (recycles Day 1–${u.orderIndex - 1})`
+                            ? ` (spirals fading terms from Day 1–${u.orderIndex - 1})`
                             : " (fresh start)"}
                         </option>
                       )
@@ -572,6 +816,43 @@ export default function PimsleurStudioPage() {
                           <Clock className="w-4 h-4 text-[var(--accent-emerald)]" />
                         </div>
                         <span className="block text-xs text-[var(--text-muted)] mt-1">
+                          {opt.desc}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* Response Speaking Time / Pace Selector */}
+              <div className="space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="block text-xs font-bold uppercase tracking-wider text-[var(--text-muted)]">
+                    4. Speaking Pause Time (Never Feel Rushed)
+                  </span>
+                  <span className="text-[11px] text-[var(--accent-emerald)] font-semibold">
+                    Pauses auto-scale to sentence length + live &ldquo;+5s&rdquo; button
+                  </span>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
+                  {PACE_OPTIONS.map((opt) => {
+                    const active = paceMode === opt.mode;
+                    return (
+                      <button
+                        key={opt.mode}
+                        type="button"
+                        id={`pimsleur-pace-${opt.mode}`}
+                        onClick={() => setPaceMode(opt.mode)}
+                        className={`text-left p-3.5 rounded-xl border transition-all ${
+                          active
+                            ? "bg-[var(--accent-emerald-soft)] border-[var(--accent-emerald)]"
+                            : "bg-[var(--bg-elevated)] border-[var(--border-hairline)] hover:border-[var(--border-strong)]"
+                        }`}
+                      >
+                        <span className="block text-xs font-bold">
+                          {opt.label}
+                        </span>
+                        <span className="block text-[11px] text-[var(--text-muted)] mt-1 leading-snug">
                           {opt.desc}
                         </span>
                       </button>
@@ -621,7 +902,7 @@ export default function PimsleurStudioPage() {
                 </button>
 
                 <div className="p-3.5 rounded-xl studio-surface space-y-2">
-                  <span className="block text-xs font-bold">Narration Pace</span>
+                  <span className="block text-xs font-bold">Voice Speed</span>
                   <div className="flex items-center gap-1.5">
                     {[0.85, 1.0, 1.15].map((spd) => (
                       <button
@@ -715,7 +996,7 @@ export default function PimsleurStudioPage() {
                   </span>
                   {activeChapter.carriedOverWords.length > 0 && (
                     <span className="text-amber-600 dark:text-amber-400 font-semibold">
-                      + Carrying forward: {activeChapter.carriedOverWords.join(", ")}
+                      + Spiraling from earlier: {activeChapter.carriedOverWords.join(", ")}
                     </span>
                   )}
                 </div>
@@ -814,6 +1095,29 @@ export default function PimsleurStudioPage() {
             {playerTab === "audio" && (
               <>
                 <div className="studio-card rounded-2xl p-6 space-y-6">
+                  {/* Live Pace Switcher Bar inside Player */}
+                  <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-[var(--border-hairline)]">
+                    <span className="text-[11px] font-bold uppercase tracking-wider text-[var(--text-muted)]">
+                      Speaking Pause Pace
+                    </span>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {PACE_OPTIONS.map((opt) => (
+                        <button
+                          key={opt.mode}
+                          type="button"
+                          onClick={() => setPaceMode(opt.mode)}
+                          className={`px-2.5 py-1 rounded-lg text-[11px] font-bold border transition-all ${
+                            paceMode === opt.mode
+                              ? "bg-[var(--accent-emerald)] text-white border-[var(--accent-emerald)]"
+                              : "bg-[var(--bg-elevated)] border-[var(--border-hairline)] text-[var(--text-secondary)] hover:border-[var(--border-strong)]"
+                          }`}
+                        >
+                          {opt.shortLabel}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
                   <div className="py-6 px-5 rounded-2xl bg-[var(--bg-elevated)] border border-[var(--border-hairline)] text-center space-y-4">
                     <div className="flex items-center justify-center gap-1.5 h-10">
                       {isPlaying ? (
@@ -833,15 +1137,53 @@ export default function PimsleurStudioPage() {
                       {stageBanner.label}
                     </p>
 
+                    {/* LIVE MID-PAUSE CONTROLS (+5s More Time & Done Speaking ->) */}
+                    {isInPauseStage && (
+                      <div className="flex flex-wrap items-center justify-center gap-2.5 pt-1">
+                        {!isWaitingUntimed && (
+                          <button
+                            type="button"
+                            id="pimsleur-add-5s-btn"
+                            onClick={handleAddFiveSeconds}
+                            className="btn-tactile inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-bold bg-amber-500/15 text-amber-600 dark:text-amber-300 border border-amber-500/35"
+                          >
+                            <Plus className="w-3.5 h-3.5" /> +5s More Time
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          id="pimsleur-done-speaking-btn"
+                          onClick={handleDoneSpeaking}
+                          className="btn-tactile inline-flex items-center gap-1.5 px-5 py-2 rounded-xl text-xs font-bold bg-[var(--accent-emerald)] text-white"
+                        >
+                          {beatStage === "backchain_pause"
+                            ? "Next Chunk"
+                            : beatStage === "shadow_pause"
+                              ? "Next Step"
+                              : "I'm Done Speaking · Hear Devon"}
+                          <ArrowRight className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    )}
+
                     {activeBeat && (
                       <div className="max-w-2xl mx-auto space-y-3">
-                        <div className="flex items-center justify-center gap-2 text-[11px] font-mono">
+                        <div className="flex flex-wrap items-center justify-center gap-2 text-[11px] font-mono">
                           <span className="px-2 py-0.5 rounded bg-[var(--bg-surface)] border border-[var(--border-hairline)] font-semibold">
                             Step {activeBeatIdx + 1}/{activeChapter.beats.length}
                           </span>
                           <span className="px-2 py-0.5 rounded bg-[var(--accent-sky-soft)] text-[var(--accent-sky)] font-semibold">
                             {activeBeat.speakerLabel}
                           </span>
+                          {activeBeat.recallIntervalTag && (
+                            <span
+                              className={`px-2 py-0.5 rounded font-semibold ${
+                                RECALL_BADGE[activeBeat.recallIntervalTag].cls
+                              }`}
+                            >
+                              {RECALL_BADGE[activeBeat.recallIntervalTag].label}
+                            </span>
+                          )}
                         </div>
 
                         {/* Live Partner Line (Maya speaking right before your reply) */}
@@ -860,6 +1202,42 @@ export default function PimsleurStudioPage() {
                           {activeBeat.spokenPrompt}
                         </p>
 
+                        {/* End-to-Start Back-Chaining Visual Builder */}
+                        {activeBeat.backchainSteps &&
+                          activeBeat.backchainSteps.length >= 2 && (
+                            <div className="p-3.5 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-hairline)] text-left space-y-2">
+                              <span className="block text-[10px] font-bold uppercase tracking-wider text-[var(--accent-sky)]">
+                                Pimsleur End-to-Start Back-Chaining (Repeat Each Chunk)
+                              </span>
+                              <div className="flex flex-wrap items-center gap-2">
+                                {activeBeat.backchainSteps.map((chunk, idx) => {
+                                  const isActiveChunk = activeBackchainIdx === idx;
+                                  const isDoneChunk =
+                                    activeBackchainIdx !== null && idx < activeBackchainIdx;
+                                  return (
+                                    <button
+                                      key={idx}
+                                      type="button"
+                                      onClick={() => speakText(chunk, { speed })}
+                                      className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg font-mono text-xs font-semibold border transition-all ${
+                                        isActiveChunk
+                                          ? "bg-amber-500/15 border-amber-500 text-amber-700 dark:text-amber-300"
+                                          : isDoneChunk
+                                            ? "bg-[var(--accent-emerald-soft)] border-[var(--accent-emerald)] text-[var(--accent-emerald)]"
+                                            : "bg-[var(--bg-elevated)] border-[var(--border-hairline)] text-[var(--text-secondary)]"
+                                      }`}
+                                    >
+                                      <span>
+                                        {idx + 1}. {chunk}
+                                      </span>
+                                      <Volume2 className="w-3 h-3 opacity-70" />
+                                    </button>
+                                  );
+                                })}
+                              </div>
+                            </div>
+                          )}
+
                         {activeBeat.laymanCue && (
                           <p className="text-xs font-medium text-amber-600 dark:text-amber-400">
                             Plain-English cue: {activeBeat.laymanCue}
@@ -871,10 +1249,37 @@ export default function PimsleurStudioPage() {
                             revealedBeatIds.has(activeBeat.id) ||
                             beatStage === "speaking_model" ||
                             beatStage === "shadow_pause") && (
-                            <div className="p-4 rounded-xl bg-teal-500/[0.08] border border-teal-500/25 text-left space-y-1.5">
-                              <span className="block text-[10px] font-bold uppercase tracking-wider text-[var(--accent-emerald)]">
-                                Natural Reply (Devon) — Shadow Aloud
-                              </span>
+                            <div className="p-4 rounded-xl bg-teal-500/[0.08] border border-teal-500/25 text-left space-y-2">
+                              <div className="flex flex-wrap items-center justify-between gap-2">
+                                <span className="block text-[10px] font-bold uppercase tracking-wider text-[var(--accent-emerald)]">
+                                  Natural Reply (Devon) — Shadow Aloud
+                                </span>
+                                {/* Pimsleur 80% Self-Check Rating */}
+                                <div className="flex items-center gap-1.5">
+                                  <button
+                                    type="button"
+                                    onClick={() => rateBeat(activeBeat.id, "nailed")}
+                                    className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-semibold border ${
+                                      beatRatings[activeBeat.id] === "nailed"
+                                        ? "bg-[var(--accent-emerald)] text-white border-[var(--accent-emerald)]"
+                                        : "bg-[var(--bg-surface)] border-[var(--border-hairline)] text-[var(--text-secondary)]"
+                                    }`}
+                                  >
+                                    <ThumbsUp className="w-3 h-3" /> Nailed it
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => rateBeat(activeBeat.id, "replay")}
+                                    className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-semibold border ${
+                                      beatRatings[activeBeat.id] === "replay"
+                                        ? "bg-amber-500 text-white border-amber-500"
+                                        : "bg-[var(--bg-surface)] border-[var(--border-hairline)] text-[var(--text-secondary)]"
+                                    }`}
+                                  >
+                                    <ThumbsDown className="w-3 h-3" /> Need replay
+                                  </button>
+                                </div>
+                              </div>
                               <p className="text-sm sm:text-[15px] font-semibold leading-relaxed">
                                 &ldquo;{activeBeat.modelAnswer}&rdquo;
                               </p>
@@ -988,6 +1393,11 @@ export default function PimsleurStudioPage() {
                       const done = idx < activeBeatIdx;
                       const showModel =
                         followAlong || revealedBeatIds.has(beat.id) || done;
+                      const effectivePause = computeComfortablePauseSeconds(
+                        beat,
+                        paceMode,
+                        false
+                      );
 
                       return (
                         <button
@@ -997,17 +1407,32 @@ export default function PimsleurStudioPage() {
                           className={`w-full text-left p-3.5 rounded-xl border transition-all space-y-1.5 ${
                             current
                               ? "bg-[var(--accent-emerald-soft)] border-[var(--accent-emerald)]"
-                              : "bg-[var(--bg-elevated)] border-[var(--border-hairline)] hover:border-[var(--border-strong)]"
+                              : beatRatings[beat.id] === "replay"
+                                ? "bg-amber-500/[0.06] border-amber-500/35"
+                                : "bg-[var(--bg-elevated)] border-[var(--border-hairline)] hover:border-[var(--border-strong)]"
                           }`}
                         >
-                          <div className="flex items-center justify-between gap-2 text-[11px] font-mono">
-                            <span className="font-bold text-[var(--accent-emerald)]">
-                              {idx + 1}. {beat.speakerLabel} ·{" "}
-                              {beat.kind.replace(/_/g, " ")}
+                          <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono">
+                            <span className="font-bold text-[var(--accent-emerald)] flex items-center gap-1.5">
+                              <span>
+                                {idx + 1}. {beat.speakerLabel} ·{" "}
+                                {beat.kind.replace(/_/g, " ")}
+                              </span>
+                              {beat.recallIntervalTag && (
+                                <span
+                                  className={`px-1.5 py-0.5 rounded text-[10px] ${
+                                    RECALL_BADGE[beat.recallIntervalTag].cls
+                                  }`}
+                                >
+                                  {RECALL_BADGE[beat.recallIntervalTag].label}
+                                </span>
+                              )}
                             </span>
                             {beat.pauseSeconds > 0 && (
                               <span className="text-[var(--text-muted)]">
-                                {beat.pauseSeconds}s reply pause
+                                {effectivePause < 0
+                                  ? "Untimed reply"
+                                  : `${effectivePause}s reply pause`}
                               </span>
                             )}
                           </div>
@@ -1019,6 +1444,11 @@ export default function PimsleurStudioPage() {
                           <p className="text-xs sm:text-sm leading-relaxed text-[var(--text-primary)]">
                             {beat.spokenPrompt}
                           </p>
+                          {beat.backchainSteps && beat.backchainSteps.length >= 2 && (
+                            <p className="text-[11px] font-mono text-[var(--accent-sky)]">
+                              Back-chain: {beat.backchainSteps.join(" → ")}
+                            </p>
+                          )}
                           {beat.modelAnswer && showModel && (
                             <p className="text-xs font-semibold text-[var(--accent-emerald)] flex items-start gap-1.5 pt-1">
                               <Volume2 className="w-3.5 h-3.5 shrink-0 mt-0.5" />
@@ -1127,9 +1557,9 @@ export default function PimsleurStudioPage() {
           </>
         )}
 
-        {/* COMPLETION SCREEN */}
+        {/* COMPLETION SCREEN + PIMSLEUR 80% MASTERY READINESS CHECK */}
         {phase === "complete" && (
-          <div className="studio-card rounded-2xl p-8 text-center space-y-4">
+          <div className="studio-card rounded-2xl p-8 text-center space-y-5">
             <div className="w-14 h-14 rounded-2xl bg-[var(--accent-emerald-soft)] text-[var(--accent-emerald)] flex items-center justify-center mx-auto">
               <Award className="w-7 h-7" />
             </div>
@@ -1149,7 +1579,51 @@ export default function PimsleurStudioPage() {
                 </>
               )}
             </p>
-            <div className="flex flex-wrap items-center justify-center gap-3 pt-2">
+
+            {/* Pimsleur 80% Mastery Rule Readiness Box */}
+            <div className="max-w-lg mx-auto p-4 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-hairline)] text-left space-y-1.5">
+              <div className="flex items-center justify-between text-xs font-bold">
+                <span className="text-[var(--text-primary)]">
+                  Pimsleur 80% Readiness Check
+                </span>
+                <span
+                  className={`font-mono ${
+                    meetsPimsleurThreshold
+                      ? "text-[var(--accent-emerald)]"
+                      : "text-amber-500"
+                  }`}
+                >
+                  {ratedValues.length > 0
+                    ? `${masteryPct}% comfortable (${nailedCount}/${ratedValues.length})`
+                    : "Ready for Next Day"}
+                </span>
+              </div>
+              <p className="text-xs text-[var(--text-secondary)] leading-relaxed">
+                {meetsPimsleurThreshold
+                  ? "Paul Pimsleur's 80% Rule: if you felt comfortable on ~4 out of 5 responses, move straight to Day " +
+                    (dayNumber + 1) +
+                    "—later days automatically spiral today's building words back in!"
+                  : `You flagged ${replayCount} beat${replayCount === 1 ? "" : "s"} for replay. A quick pass over those beats will lock them past the 80% Pimsleur threshold before Day ${dayNumber + 1}.`}
+              </p>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-center gap-3 pt-1">
+              {firstWeakBeatLocation && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPhase("player");
+                    setPlayerTab("audio");
+                    jumpToBeat(
+                      firstWeakBeatLocation.chNum,
+                      firstWeakBeatLocation.beatIdx
+                    );
+                  }}
+                  className="btn-tactile inline-flex items-center gap-2 px-5 py-2.5 rounded-xl text-sm font-bold bg-amber-500 text-white"
+                >
+                  <RotateCcw className="w-4 h-4" /> Replay Flagged Beats
+                </button>
+              )}
               {selectedCourse && dayNumber < selectedCourse.units.length && (
                 <button
                   type="button"

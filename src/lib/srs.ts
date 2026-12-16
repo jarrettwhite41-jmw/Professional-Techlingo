@@ -63,6 +63,83 @@ export function calculateNextSrs(
   };
 }
 
+export interface MemoryStrength {
+  recallPct: number;
+  halfLifeDays: number;
+  status: "new" | "overdue" | "fading" | "strong";
+  label: string;
+}
+
+/**
+ * Half-Life Regression–inspired memory decay estimator (Duolingo HLR).
+ * Estimates current recall probability p = 2^(-delta / h) from SM-2 state
+ * without requiring extra schema columns.
+ */
+export function estimateMemoryStrength(
+  term: {
+    masteryLevel: number;
+    intervalDays: number;
+    easeFactor: number;
+    repetitions: number;
+    nextReviewAt: Date | string | null;
+  },
+  now: Date = new Date()
+): MemoryStrength {
+  const interval = Math.max(1, term.intervalDays || 1);
+  const ease = Math.max(1.3, term.easeFactor || 2.5);
+  const mastery = Math.max(0, Math.min(100, term.masteryLevel || 0));
+  const reps = Math.max(0, term.repetitions || 0);
+
+  const halfLifeDays = Number(
+    Math.max(0.5, interval * (ease / 2.2) * (0.55 + mastery / 120)).toFixed(1)
+  );
+
+  if (reps === 0 && mastery < 20) {
+    return {
+      recallPct: Math.max(20, mastery),
+      halfLifeDays,
+      status: "new",
+      label: "New · Ready for 1st Recall",
+    };
+  }
+
+  const dueDate = term.nextReviewAt ? new Date(term.nextReviewAt) : now;
+  const daysUntilDue =
+    (dueDate.getTime() - now.getTime()) / (1000 * 60 * 60 * 24);
+  const elapsedDays = Math.max(0, interval - daysUntilDue);
+
+  const decayRecall = 100 * Math.pow(2, -elapsedDays / Math.max(0.5, halfLifeDays));
+  const recallPct = Math.max(
+    8,
+    Math.min(100, Math.round(decayRecall * 0.78 + mastery * 0.22))
+  );
+
+  if (daysUntilDue <= 0) {
+    return {
+      recallPct: Math.min(recallPct, 58),
+      halfLifeDays,
+      status: "overdue",
+      label: "Due Now · Fading",
+    };
+  }
+
+  if (recallPct < 72) {
+    return {
+      recallPct,
+      halfLifeDays,
+      status: "fading",
+      label: "Fading Soon",
+    };
+  }
+
+  return {
+    recallPct,
+    halfLifeDays,
+    status: "strong",
+    label: "Memory Strong",
+  };
+}
+
 export async function getOrCreateProfile(db: AppDb) {
   const rows = await db.select().from(userProfile).limit(1);
   if (rows.length > 0) return rows[0];
