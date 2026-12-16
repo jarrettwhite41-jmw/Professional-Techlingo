@@ -156,12 +156,24 @@ export function getAiStatus(override?: AiKeyOverrides | string | null) {
   };
 }
 
+const DEFAULT_GEMINI_MODEL = "gemini-3.8-flash";
+
 function getFastModel(override?: string | null): string {
-  return override || process.env.GEMINI_MODEL || process.env.OPENAI_MODEL_FAST || "gemini-2.5-flash";
+  return (
+    override ||
+    process.env.GEMINI_MODEL ||
+    process.env.OPENAI_MODEL_FAST ||
+    DEFAULT_GEMINI_MODEL
+  );
 }
 
 function getCoachModel(override?: string | null): string {
-  return override || process.env.GEMINI_MODEL || process.env.OPENAI_MODEL_COACH || "gemini-2.5-flash";
+  return (
+    override ||
+    process.env.GEMINI_MODEL ||
+    process.env.OPENAI_MODEL_COACH ||
+    DEFAULT_GEMINI_MODEL
+  );
 }
 
 function resolveProviderModel(
@@ -171,10 +183,13 @@ function resolveProviderModel(
   const isProTier =
     modelHint.includes("pro") || modelHint === "gpt-4o";
   if (provider === "gemini") {
+    // Automatically migrate retired Gemini 2.x model IDs stored in DB/env
+    if (modelHint.startsWith("gemini-2.")) {
+      return process.env.GEMINI_MODEL || DEFAULT_GEMINI_MODEL;
+    }
+    if (modelHint.startsWith("gemini-3")) return modelHint;
     if (modelHint.startsWith("gemini-")) return modelHint;
-    return isProTier
-      ? "gemini-2.5-pro"
-      : process.env.GEMINI_MODEL || "gemini-2.5-flash";
+    return process.env.GEMINI_MODEL || DEFAULT_GEMINI_MODEL;
   }
   if (modelHint.startsWith("gpt-")) return modelHint;
   return isProTier
@@ -217,8 +232,11 @@ async function fetchGeminiGenerateContent(
   const alternate: "studio" | "vertex" =
     preferred === "studio" ? "vertex" : "studio";
 
-  const trySurface = async (surface: "studio" | "vertex") => {
-    const res = await fetch(buildGeminiUrl(surface, model), {
+  const trySurface = async (
+    surface: "studio" | "vertex",
+    targetModel = model
+  ) => {
+    const res = await fetch(buildGeminiUrl(surface, targetModel), {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
@@ -230,6 +248,15 @@ async function fetchGeminiGenerateContent(
   };
 
   let res = await trySurface(preferred);
+
+  // If a model ID returns 404 (retired/unavailable), automatically retry once with gemini-3.8-flash
+  if (res.status === 404 && model !== DEFAULT_GEMINI_MODEL) {
+    const retryRes = await trySurface(preferred, DEFAULT_GEMINI_MODEL);
+    if (retryRes.ok) {
+      geminiSurfaceCache.set(cacheKey, preferred);
+      res = retryRes;
+    }
+  }
 
   // AQ.* keys can belong to either Google AI Studio or Vertex AI Express Mode.
   // If the first host rejects auth/permission, automatically fall back to the other host.
@@ -287,7 +314,6 @@ async function callJsonModel<T>(
         },
       ],
       generationConfig: {
-        temperature: 0.4,
         responseMimeType: "application/json",
       },
     });
@@ -323,7 +349,7 @@ export async function transcribeAudioWithGemini(
   mimeType: string,
   apiKey: string
 ): Promise<string> {
-  const model = process.env.GEMINI_MODEL || "gemini-2.5-flash";
+  const model = process.env.GEMINI_MODEL || DEFAULT_GEMINI_MODEL;
   const data = await fetchGeminiGenerateContent(apiKey, model, {
     contents: [
       {
@@ -341,7 +367,6 @@ export async function transcribeAudioWithGemini(
         ],
       },
     ],
-    generationConfig: { temperature: 0 },
   });
 
   return (

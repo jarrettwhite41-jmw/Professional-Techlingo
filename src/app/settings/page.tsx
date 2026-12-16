@@ -48,7 +48,7 @@ export default function SettingsPage() {
   const [dailyXpGoal, setDailyXpGoal] = useState(50);
   const [heartsEnabled, setHeartsEnabled] = useState(true);
   const [ttsVoice, setTtsVoice] = useState("alloy");
-  const [preferredModel, setPreferredModel] = useState("gemini-2.5-flash");
+  const [preferredModel, setPreferredModel] = useState("gemini-3.8-flash");
   const [geminiByokKey, setGeminiByokKey] = useState("");
   const [openaiByokKey, setOpenaiByokKey] = useState("");
   const [savedNotice, setSavedNotice] = useState<string | null>(null);
@@ -76,7 +76,10 @@ export default function SettingsPage() {
     setDailyXpGoal(json.profile.dailyXpGoal);
     setHeartsEnabled(json.profile.heartsEnabled);
     setTtsVoice(json.profile.ttsVoice);
-    setPreferredModel(json.profile.preferredModel);
+    const loadedModel = json.profile.preferredModel || "gemini-3.8-flash";
+    setPreferredModel(
+      loadedModel.startsWith("gemini-2.") ? "gemini-3.8-flash" : loadedModel
+    );
     setSavedVoice(json.profile.ttsVoice);
   }, []);
 
@@ -267,11 +270,14 @@ export default function SettingsPage() {
                 onChange={(e) => setPreferredModel(e.target.value)}
                 className="w-full px-3 py-2.5 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-hairline)] text-sm font-mono"
               >
-                <option value="gemini-2.5-flash">
-                  gemini-2.5-flash (Google — Fast &amp; Free Tier)
+                <option value="gemini-3.8-flash">
+                  gemini-3.8-flash (Google — Flagship Workhorse, Recommended)
                 </option>
-                <option value="gemini-2.5-pro">
-                  gemini-2.5-pro (Google — Deep Coaching)
+                <option value="gemini-3.5-flash-lite">
+                  gemini-3.5-flash-lite (Google — Ultra-Fast &amp; Low-Cost)
+                </option>
+                <option value="gemini-3.1-pro-preview">
+                  gemini-3.1-pro-preview (Google — Deep Reasoning)
                 </option>
                 <option value="gpt-4o-mini">
                   gpt-4o-mini (OpenAI — Fast &amp; Low-Cost)

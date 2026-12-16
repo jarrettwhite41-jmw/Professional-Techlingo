@@ -25,7 +25,7 @@ const INIT_STATEMENTS: string[] = [
     max_hearts INTEGER NOT NULL DEFAULT 5,
     hearts_enabled BOOLEAN NOT NULL DEFAULT TRUE,
     tts_voice TEXT NOT NULL DEFAULT 'alloy',
-    preferred_model TEXT NOT NULL DEFAULT 'gemini-2.5-flash',
+    preferred_model TEXT NOT NULL DEFAULT 'gemini-3.8-flash',
     updated_at TIMESTAMP NOT NULL DEFAULT NOW()
   )`,
   `CREATE TABLE IF NOT EXISTS courses (
