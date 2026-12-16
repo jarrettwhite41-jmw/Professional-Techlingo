@@ -126,7 +126,15 @@ export default function HomePage() {
   const loadOverview = useCallback(async () => {
     try {
       const res = await apiFetch("/api/overview", { cache: "no-store" });
-      if (!res.ok) throw new Error("Failed to load studio overview");
+      if (!res.ok) {
+        const errBody = (await res.json().catch(() => null)) as {
+          error?: string;
+        } | null;
+        throw new Error(
+          errBody?.error ||
+            `Failed to load studio overview (HTTP ${res.status})`
+        );
+      }
       const json = (await res.json()) as OverviewPayload;
       setData(json);
       setSelectedCourseId((prev) => {
