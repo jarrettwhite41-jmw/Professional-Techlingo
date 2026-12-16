@@ -181,6 +181,13 @@ export const PERSONA_PRESETS: PersonaPreset[] = [
     description: "Confident standup updates, RFC defenses, and unambiguous implementation specs.",
   },
   {
+    id: "fde",
+    label: "Forward Deployed Engineer",
+    role: "Forward Deployed Software Engineer (FDE)",
+    audience: "Enterprise Operators, Data Engineers & Customer Executives",
+    description: "Bridge operational workflows to data pipelines, ontologies, and live software architecture.",
+  },
+  {
     id: "interview-defense",
     label: "Technical Interview / Panel",
     role: "Candidate demonstrating domain mastery",

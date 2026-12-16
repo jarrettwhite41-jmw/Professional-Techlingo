@@ -3,6 +3,7 @@ import { desc } from "drizzle-orm";
 import { getDb } from "@/db";
 import { courses, courseSources, units, lexiconTerms } from "@/db/schema";
 import {
+  crawlDocsSection,
   extractFromRawText,
   extractFromUploadedFile,
   extractFromUrl,
@@ -43,6 +44,11 @@ export async function POST(request: Request) {
 
     const urlsRaw = String(formData.get("urls") || "").trim();
     const youtubeRaw = String(formData.get("youtubeUrls") || "").trim();
+    const crawlSection = String(formData.get("crawlSection") || "") === "true";
+    const maxCrawlPages = Math.max(
+      2,
+      Math.min(6, Number(formData.get("maxCrawlPages") || 4) || 4)
+    );
 
     const files = formData
       .getAll("files")
@@ -63,9 +69,33 @@ export async function POST(request: Request) {
       .split(/\n+/)
       .map((u) => u.trim())
       .filter(Boolean);
+    const seenOrigins = new Set<string>();
+    const totalPageBudget = 8;
+
     for (const url of urls) {
+      if (seenOrigins.size >= totalPageBudget) break;
       try {
-        extractedSources.push(await extractFromUrl(url));
+        if (crawlSection) {
+          const perSeedLimit = Math.min(
+            maxCrawlPages,
+            totalPageBudget - seenOrigins.size
+          );
+          const crawled = await crawlDocsSection(url, perSeedLimit);
+          for (const page of crawled) {
+            const norm = page.origin.replace(/\/+$/, "");
+            if (!seenOrigins.has(norm)) {
+              seenOrigins.add(norm);
+              extractedSources.push(page);
+            }
+          }
+        } else {
+          const single = await extractFromUrl(url);
+          const norm = single.origin.replace(/\/+$/, "");
+          if (!seenOrigins.has(norm)) {
+            seenOrigins.add(norm);
+            extractedSources.push(single);
+          }
+        }
       } catch (err) {
         warnings.push(err instanceof Error ? err.message : `Failed to fetch ${url}`);
       }

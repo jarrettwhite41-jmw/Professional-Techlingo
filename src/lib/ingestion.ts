@@ -130,7 +130,12 @@ export async function extractFromUploadedFile(
   };
 }
 
-export async function extractFromUrl(rawUrl: string): Promise<ExtractedSource> {
+interface UrlExtractionInternal {
+  source: ExtractedSource;
+  discoveredLinks: string[];
+}
+
+async function fetchAndParseUrl(rawUrl: string): Promise<UrlExtractionInternal> {
   let parsed: URL;
   try {
     parsed = new URL(rawUrl.trim());
@@ -148,7 +153,7 @@ export async function extractFromUrl(rawUrl: string): Promise<ExtractedSource> {
         "Mozilla/5.0 (compatible; Professional-Techlingo/1.0; +https://github.com/jarrettwhite41-jmw/Professional-Techlingo)",
       Accept: "text/html,application/xhtml+xml,text/plain;q=0.9,*/*;q=0.8",
     },
-    signal: AbortSignal.timeout(15000),
+    signal: AbortSignal.timeout(12000),
   });
 
   if (!response.ok) {
@@ -162,6 +167,7 @@ export async function extractFromUrl(rawUrl: string): Promise<ExtractedSource> {
 
   let title = parsed.hostname + parsed.pathname;
   let extracted = "";
+  const discoveredLinks: string[] = [];
 
   if (contentType.includes("text/plain") || contentType.includes("markdown")) {
     extracted = body;
@@ -171,7 +177,36 @@ export async function extractFromUrl(rawUrl: string): Promise<ExtractedSource> {
       $("h1").first().text().trim() ||
       $("title").first().text().trim() ||
       parsed.hostname;
-    title = pageTitle.slice(0, 120);
+    title = pageTitle
+      .replace(/Copy Markdown/gi, "")
+      .replace(/\s+/g, " ")
+      .trim()
+      .slice(0, 120);
+
+    // Collect same-origin documentation links before stripping nav/aside
+    const seen = new Set<string>();
+    $("a[href]").each((_, el) => {
+      const href = $(el).attr("href");
+      if (!href || href.startsWith("#") || href.startsWith("mailto:") || href.startsWith("javascript:")) {
+        return;
+      }
+      try {
+        const resolved = new URL(href, parsed);
+        resolved.hash = "";
+        resolved.search = "";
+        const normalized = resolved.toString().replace(/\/+$/, "");
+        if (
+          resolved.origin === parsed.origin &&
+          !seen.has(normalized) &&
+          !/\.(png|jpg|jpeg|gif|svg|pdf|zip|css|js|ico|webp)$/i.test(resolved.pathname)
+        ) {
+          seen.add(normalized);
+          discoveredLinks.push(resolved.toString());
+        }
+      } catch {
+        // ignore invalid href
+      }
+    });
 
     $(
       "script, style, noscript, svg, nav, footer, header, aside, iframe, form, button, [aria-hidden='true']"
@@ -181,8 +216,13 @@ export async function extractFromUrl(rawUrl: string): Promise<ExtractedSource> {
     const container = mainEl.length ? mainEl : $("body");
 
     const blocks: string[] = [];
-    container.find("h1, h2, h3, h4, p, li, pre, blockquote").each((_, el) => {
-      const txt = $(el).text().replace(/\s+/g, " ").trim();
+    container.find("h1, h2, h3, h4, p, li, pre, blockquote, td").each((_, el) => {
+      const txt = $(el)
+        .text()
+        .replace(/Copy Markdown\s*Copied!?/gi, "")
+        .replace(/\bCopy Markdown\b/gi, "")
+        .replace(/\s+/g, " ")
+        .trim();
       if (txt.length > 20) {
         blocks.push(txt);
       }
@@ -199,13 +239,78 @@ export async function extractFromUrl(rawUrl: string): Promise<ExtractedSource> {
   }
 
   return {
-    sourceType: "url",
-    title,
-    origin: parsed.toString(),
-    rawText: cleaned,
-    chunks: chunkText(cleaned, title),
-    wordCount: countWords(cleaned),
+    source: {
+      sourceType: "url",
+      title,
+      origin: parsed.toString(),
+      rawText: cleaned,
+      chunks: chunkText(cleaned, title),
+      wordCount: countWords(cleaned),
+    },
+    discoveredLinks,
   };
+}
+
+export async function extractFromUrl(rawUrl: string): Promise<ExtractedSource> {
+  const { source } = await fetchAndParseUrl(rawUrl);
+  return source;
+}
+
+/**
+ * Crawls a documentation section starting from seedUrl, discovering sibling pages
+ * that share the same URL path prefix (e.g. /docs/foundry/ontology/...).
+ * Fetches up to maxPages (capped at 6 per seed for fast Vercel serverless execution).
+ */
+export async function crawlDocsSection(
+  seedUrl: string,
+  maxPages = 4
+): Promise<ExtractedSource[]> {
+  const limit = Math.max(1, Math.min(6, maxPages));
+  const first = await fetchAndParseUrl(seedUrl);
+  const results: ExtractedSource[] = [first.source];
+  if (limit === 1) return results;
+
+  const parsedSeed = new URL(seedUrl.trim());
+  const segments = parsedSeed.pathname.split("/").filter(Boolean);
+  // Section prefix: drop the final page slug if there are >= 2 path segments
+  // e.g. /docs/foundry/ontology/overview/ -> /docs/foundry/ontology/
+  const sectionPrefix =
+    segments.length >= 2
+      ? `/${segments.slice(0, -1).join("/")}/`
+      : `/${segments.join("/")}`;
+
+  const seedNorm = parsedSeed.toString().replace(/\/+$/, "");
+  const candidates = first.discoveredLinks
+    .filter((link) => {
+      try {
+        const u = new URL(link);
+        const norm = u.toString().replace(/\/+$/, "");
+        return (
+          norm !== seedNorm &&
+          u.origin === parsedSeed.origin &&
+          u.pathname.startsWith(sectionPrefix)
+        );
+      } catch {
+        return false;
+      }
+    })
+    .slice(0, limit - 1);
+
+  if (candidates.length === 0) {
+    return results;
+  }
+
+  const settled = await Promise.allSettled(
+    candidates.map((url) => fetchAndParseUrl(url))
+  );
+
+  for (const outcome of settled) {
+    if (outcome.status === "fulfilled") {
+      results.push(outcome.value.source);
+    }
+  }
+
+  return results;
 }
 
 export function extractYouTubeVideoId(url: string): string | null {

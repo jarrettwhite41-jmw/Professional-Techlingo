@@ -3,8 +3,10 @@
 import { useRouter } from "next/navigation";
 import { useState } from "react";
 import {
+  BookMarked,
   FileText,
   Globe,
+  Layers,
   Loader2,
   Sparkles,
   StickyNote,
@@ -14,6 +16,7 @@ import {
 } from "lucide-react";
 import { AppShell } from "@/components/AppShell";
 import { PERSONA_PRESETS } from "@/lib/types";
+import { PALANTIR_DOC_TRACKS, type DocsTrackPreset } from "@/lib/palantir-tracks";
 import { apiFetch } from "@/lib/client-audio";
 
 export default function NewCoursePage() {
@@ -28,6 +31,9 @@ export default function NewCoursePage() {
 
   const [files, setFiles] = useState<File[]>([]);
   const [urlsText, setUrlsText] = useState("");
+  const [crawlSection, setCrawlSection] = useState(false);
+  const [maxCrawlPages, setMaxCrawlPages] = useState(4);
+  const [activeTrackId, setActiveTrackId] = useState<string | null>(null);
   const [youtubeText, setYoutubeText] = useState("");
   const [rawTextTitle, setRawTextTitle] = useState("");
   const [rawText, setRawText] = useState("");
@@ -42,6 +48,15 @@ export default function NewCoursePage() {
       setTargetPersona(found.role);
       setTargetAudience(found.audience);
     }
+  };
+
+  const handleApplyPalantirTrack = (track: DocsTrackPreset) => {
+    setActiveTrackId(track.id);
+    setTitle(track.suggestedTitle);
+    setUrlsText(track.urls.join("\n"));
+    setCrawlSection(true);
+    setMaxCrawlPages(4);
+    handleSelectPreset(track.recommendedPersonaId);
   };
 
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -66,6 +81,8 @@ export default function NewCoursePage() {
       fd.append("targetPersona", targetPersona);
       fd.append("targetAudience", targetAudience);
       fd.append("urls", urlsText);
+      fd.append("crawlSection", String(crawlSection));
+      fd.append("maxCrawlPages", String(maxCrawlPages));
       fd.append("youtubeUrls", youtubeText);
       fd.append("rawTextTitle", rawTextTitle);
       fd.append("rawText", rawText);
@@ -96,12 +113,14 @@ export default function NewCoursePage() {
     }
   };
 
+  const urlCount = urlsText
+    .split("\n")
+    .map((s) => s.trim())
+    .filter(Boolean).length;
+
   const sourceCount =
     files.length +
-    urlsText
-      .split("\n")
-      .map((s) => s.trim())
-      .filter(Boolean).length +
+    urlCount +
     youtubeText
       .split("\n")
       .map((s) => s.trim())
@@ -116,7 +135,8 @@ export default function NewCoursePage() {
             Create Fluency Course
           </h1>
           <p className="text-sm text-[var(--text-secondary)] mt-1">
-            Combine documents, docs URLs, YouTube talks, and raw notes into one
+            Combine documents, documentation sections (including Palantir Foundry,
+            AIP, Ontology &amp; Apollo), YouTube talks, and raw notes into one
             structured Layman → Professional curriculum.
           </p>
         </div>
@@ -209,7 +229,7 @@ export default function NewCoursePage() {
               type="text"
               value={title}
               onChange={(e) => setTitle(e.target.value)}
-              placeholder="e.g. Kubernetes Networking & Production Operations Fluency"
+              placeholder="e.g. Palantir Ontology & Operational Decision-Making Fluency"
               className="w-full px-3.5 py-2.5 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-hairline)] focus:border-[var(--accent-emerald)] focus:outline-none text-sm"
             />
           </div>
@@ -230,6 +250,106 @@ export default function NewCoursePage() {
             <span className="font-mono text-xs font-semibold px-2.5 py-1 rounded-lg bg-[var(--bg-elevated)] border border-[var(--border-hairline)]">
               {sourceCount} ready
             </span>
+          </div>
+
+          {/* Curated Palantir Docs Quick-Import */}
+          <div className="p-4 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-hairline)] space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <BookMarked className="w-4 h-4 text-[var(--accent-emerald)]" />
+                <span className="text-xs font-bold uppercase tracking-wider">
+                  Palantir Documentation Quick-Import
+                </span>
+              </div>
+              <span className="text-[11px] text-[var(--text-muted)]">
+                Pulls live public docs from palantir.com/docs
+              </span>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
+              {PALANTIR_DOC_TRACKS.map((track) => {
+                const selected = activeTrackId === track.id;
+                return (
+                  <button
+                    key={track.id}
+                    type="button"
+                    id={`preset-${track.id}`}
+                    onClick={() => handleApplyPalantirTrack(track)}
+                    className={`text-left p-2.5 rounded-xl border transition-all ${
+                      selected
+                        ? "bg-[var(--accent-emerald-soft)] border-[var(--accent-emerald)]"
+                        : "bg-[var(--bg-surface)] border-[var(--border-hairline)] hover:border-[var(--border-strong)]"
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-1.5">
+                      <span className="text-xs font-bold truncate">
+                        {track.label}
+                      </span>
+                      <span className="shrink-0 font-mono text-[10px] px-1.5 py-0.5 rounded bg-[var(--bg-elevated)] text-[var(--accent-emerald)]">
+                        {track.badge}
+                      </span>
+                    </div>
+                    <span className="block text-[11px] text-[var(--text-muted)] mt-1 line-clamp-2 leading-snug">
+                      {track.description}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* Web / Documentation URLs + Section Crawler */}
+          <div className="space-y-2.5">
+            <label
+              htmlFor="source-urls"
+              className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-[var(--text-muted)]"
+            >
+              <Globe className="w-3.5 h-3.5 text-[var(--accent-sky)]" />
+              Web Page / Documentation URLs (one per line)
+            </label>
+            <textarea
+              id="source-urls"
+              rows={3}
+              value={urlsText}
+              onChange={(e) => {
+                setActiveTrackId(null);
+                setUrlsText(e.target.value);
+              }}
+              placeholder="https://palantir.com/docs/foundry/ontology/overview/"
+              className="w-full px-3.5 py-2.5 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-hairline)] focus:border-[var(--accent-emerald)] focus:outline-none text-xs sm:text-sm font-mono"
+            />
+
+            <div className="p-3 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-hairline)] flex flex-wrap items-center justify-between gap-3">
+              <label className="flex items-center gap-2.5 text-xs font-semibold cursor-pointer">
+                <input
+                  id="crawl-section-toggle"
+                  type="checkbox"
+                  checked={crawlSection}
+                  onChange={(e) => setCrawlSection(e.target.checked)}
+                  className="w-4 h-4 accent-teal-600 rounded"
+                />
+                <Layers className="w-3.5 h-3.5 text-[var(--accent-emerald)]" />
+                <span>
+                  Auto-crawl sibling sub-pages in each docs section
+                </span>
+              </label>
+
+              {crawlSection && (
+                <div className="flex items-center gap-2 text-xs">
+                  <span className="text-[var(--text-muted)]">Pages/seed:</span>
+                  <select
+                    id="max-crawl-pages"
+                    value={maxCrawlPages}
+                    onChange={(e) => setMaxCrawlPages(Number(e.target.value))}
+                    className="px-2 py-1 rounded-lg bg-[var(--bg-surface)] border border-[var(--border-hairline)] font-mono text-xs"
+                  >
+                    <option value={2}>2</option>
+                    <option value={4}>4</option>
+                    <option value={6}>6</option>
+                  </select>
+                </div>
+              )}
+            </div>
           </div>
 
           {/* File Uploads */}
@@ -281,25 +401,6 @@ export default function NewCoursePage() {
             )}
           </div>
 
-          {/* Web / Documentation URLs */}
-          <div className="space-y-1.5">
-            <label
-              htmlFor="source-urls"
-              className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-[var(--text-muted)]"
-            >
-              <Globe className="w-3.5 h-3.5 text-[var(--accent-sky)]" />
-              Web Page / Documentation URLs (one per line)
-            </label>
-            <textarea
-              id="source-urls"
-              rows={2}
-              value={urlsText}
-              onChange={(e) => setUrlsText(e.target.value)}
-              placeholder="https://docs.example.com/architecture/consensus"
-              className="w-full px-3.5 py-2.5 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-hairline)] focus:border-[var(--accent-emerald)] focus:outline-none text-sm font-mono"
-            />
-          </div>
-
           {/* YouTube Transcript URLs */}
           <div className="space-y-1.5">
             <label
@@ -340,7 +441,7 @@ export default function NewCoursePage() {
               rows={5}
               value={rawText}
               onChange={(e) => setRawText(e.target.value)}
-              placeholder="Paste technical documentation, architecture notes, RFC excerpts, or transcript text here..."
+              placeholder="Paste technical documentation, architecture notes, RFC excerpts, or Copy-Markdown from Palantir docs here..."
               className="w-full px-3.5 py-2.5 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-hairline)] focus:border-[var(--accent-emerald)] focus:outline-none text-sm leading-relaxed"
             />
           </div>
@@ -362,7 +463,9 @@ export default function NewCoursePage() {
             {isGenerating ? (
               <>
                 <Loader2 className="w-4 h-4 animate-spin" />
-                Ingesting Sources &amp; Building Syllabus...
+                {crawlSection
+                  ? "Crawling Docs Section & Building Syllabus..."
+                  : "Ingesting Sources & Building Syllabus..."}
               </>
             ) : (
               <>
