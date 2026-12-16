@@ -149,29 +149,32 @@ export async function startDialogueSession(params: {
 
   const pressureGuidance =
     params.pressure === "bar_raiser"
-      ? "Be sharp, skeptical, and direct—challenge vague claims immediately like a top-tier bar-raiser or demanding executive."
+      ? "Sound like a sharp, direct senior peer or bar-raiser: natural contractions, skeptical but genuinely engaged, reacting directly to any fuzzy claims."
       : params.pressure === "realistic"
-        ? "Be natural, professional, and constructively probing—ask realistic workplace follow-ups."
-        : "Be encouraging and collaborative while still nudging the user toward crisp technical phrasing.";
+        ? "Sound like a real colleague talking over coffee or in a working session—warm, natural contractions ('we're', 'doesn't', 'wait—so...'), curious and reactive."
+        : "Sound like a friendly, encouraging teammate helping you talk through the idea aloud—relaxed, conversational, zero stiffness.";
 
-  const systemPrompt = `You design hyper-realistic workplace and technical interview dialogue simulations for Professional-Techlingo.
-Ground the scenario deeply in the learner's actual course material and lexicon so they practice speaking fluently using the exact technical concepts they are studying.
-Tone / Pressure: ${pressureGuidance}
+  const systemPrompt = `You design natural, flowing spoken conversations for Professional-Techlingo's Dialogue & Interview Lab.
+CRITICAL CONVERSATION FLOW RULES:
+- NEVER sound like a stiff exam proctor or quiz bot ("Walk me through...", "Please define...", "Elaborate on...").
+- Open like a REAL human mid-day: e.g. "Hey, quick question before we jump into the client call—...", "So I was looking at the design doc and got curious about...", "Alright, glad we have a few minutes—I've been wondering..."
+- Focus on ONLY 3 to 5 crucial building-block phrases from the course so the conversation stays cohesive and repeats those core concepts naturally across turns rather than jumping across unrelated topics.
+- Tone: ${pressureGuidance}
 
 Return ONLY valid JSON matching this exact shape:
 {
-  "title": "Concise scenario title (5-9 words)",
-  "setting": "Specific workplace or interview setting",
+  "title": "Concise scenario title (4-8 words)",
+  "setting": "Specific natural setting (e.g. 'Pre-meeting coffee sync' or 'Live technical screen')",
   "yourRole": "Learner's role in the conversation",
   "partnerRole": "AI partner's exact title/role",
-  "partnerName": "Realistic first name (e.g. Elena, Marcus, Priya, David)",
-  "objective": "Clear 1-2 sentence goal for what the learner should communicate convincingly",
-  "targetTerms": ["5 to 7 exact domain terms from the course lexicon to deploy naturally"],
-  "openingLine": "Natural, realistic spoken opening line (2-3 sentences) from the partner kicking off the conversation",
+  "partnerName": "Realistic first name (e.g. Maya, Marcus, Priya, Elena)",
+  "objective": "Clear 1-sentence conversational goal",
+  "targetTerms": ["3 to 5 core building-block phrases from the course lexicon"],
+  "openingLine": "1 to 2 natural, relaxed spoken sentences kicking off the conversation like a real person (use contractions, zero robotic phrasing)",
   "recommendedTurns": ${preset.targetTurns},
   "starterHints": [
-    "A strong 1-sentence opening line the learner could say if stuck",
-    "A second crisp phrasing option using key terminology"
+    "A plain-English cue of what to say next + a natural 1-sentence example using one target term",
+    "A second natural conversational phrasing option"
   ]
 }`;
 
@@ -198,27 +201,27 @@ ${JSON.stringify(params.lexiconTerms.slice(0, 14))}`;
     return aiResult;
   }
 
-  const terms = params.lexiconTerms.slice(0, 5).map((t) => t.term);
+  const terms = params.lexiconTerms.slice(0, 4).map((t) => t.term);
   return {
     title: `${preset.label}: ${params.courseDomain}`,
     setting: `${preset.label} (${params.courseTitle})`,
     yourRole: params.targetPersona || preset.yourDefaultRole,
     partnerRole: preset.partnerRole,
-    partnerName: "Alex",
+    partnerName: "Maya",
     objective:
       params.customContext?.trim() ||
-      `Communicate clearly and persuasively about ${params.courseTitle} using precise technical language.`,
+      `Talk naturally and confidently through ${params.courseTitle} using core building-block phrases.`,
     targetTerms: terms.length ? terms : [params.courseDomain],
     openingLine:
       params.mode === "standup"
-        ? `Morning! Give me the 30-second update on our ${params.courseDomain} work—what's the current architectural status and where's the biggest risk today?`
+        ? `Hey! Quick check before standup—how's the ${params.courseDomain} piece looking today, anything tricky popping up?`
         : params.mode === "tech_interview"
-          ? `Thanks for joining today. Let's dive right in: walk me through how you would architect a production solution around ${terms[0] || params.courseDomain}, and what trade-offs you'd watch first.`
-          : `Appreciate you making time. Before we sign off on the ${params.courseTitle} approach, walk me through how this actually works under the hood and why we should trust it in production.`,
+          ? `Hey, great to meet you! Let's just talk this through like teammates—if we're building around ${terms[0] || params.courseDomain}, how would you explain our setup so everyone's on the same page?`
+          : `Hey, glad I caught you before the meeting! Someone on the team just asked how we're handling ${terms[0] || params.courseDomain}—how would you frame that for them?`,
     recommendedTurns: preset.targetTurns,
     starterHints: [
-      `At a high level, our approach centers on ${terms.slice(0, 2).join(" and ") || params.courseDomain} so we eliminate ambiguity and keep operations resilient.`,
-      `The key trade-off here is balancing immediate velocity against ${terms[2] || "long-term reliability"}—let me break down how we handle that.`,
+      `Tell Maya casually that we handle this through ${terms.slice(0, 2).join(" and ") || params.courseDomain} so the system stays predictable.`,
+      `Mention how ${terms[0] || params.courseDomain} protects us day-to-day without overcomplicating things.`,
     ],
   };
 }
@@ -237,29 +240,34 @@ export async function processDialogueTurn(params: {
 
   const pressureInstruction =
     params.pressure === "bar_raiser"
-      ? "Push back crisply on any hand-wavy or layman wording, ask tough edge-case or trade-off follow-ups, and keep replies realistic and punchy (2-3 spoken sentences)."
+      ? "React directly to what they just said like a sharp, candid peer—push back naturally on anything vague ('Wait—what happens if...') in 1-2 tight spoken sentences."
       : params.pressure === "realistic"
-        ? "Respond naturally like a sharp colleague or interviewer—acknowledge what made sense and probe the next logical detail (2-3 spoken sentences)."
-        : "Keep the tone supportive and conversational while asking a helpful follow-up that invites stronger technical vocabulary (2-3 spoken sentences).";
+        ? "React genuinely to the specific point they just made ('Oh nice, that makes sense—so if...', 'Yeah totally, though one thing people ask is...') in 1-2 natural spoken sentences."
+        : "React warmly to what they just said and casually build on the exact same thread in 1-2 easy, natural spoken sentences.";
 
-  const systemPrompt = `You play TWO roles for Professional-Techlingo's Dialogue & Interview Lab:
-1. ${params.brief.partnerName} (${params.brief.partnerRole}) in "${params.brief.setting}". ${pressureInstruction}
-2. An Executive & Technical Communication Coach scoring the learner's latest response.
+  const systemPrompt = `You play TWO roles for Professional-Techlingo's Dialogue Lab:
+1. ${params.brief.partnerName} (${params.brief.partnerRole}) in "${params.brief.setting}".
+   CRITICAL HUMAN FLOW RULES:
+   - ${pressureInstruction}
+   - NEVER switch topics abruptly like an interview checklist! Follow the EXACT thread of what the learner just said, acknowledging their point first, then asking one natural, connected follow-up.
+   - Organically echo or use 1 of the targetTerms in your own casual speech so the learner hears how fluent speakers drop those words naturally into conversation (just like talking with a native Spanish speaker!).
+   - Keep partnerReply to 1–2 short, natural spoken sentences with contractions. No bullet points, no stiff corporate essays.
+2. A quiet Language & Register Coach scoring the learner's latest turn underneath.
 
-Conversation Objective: ${params.brief.objective}
-Target Terms to listen for: ${JSON.stringify(params.brief.targetTerms)}
+Conversation Goal: ${params.brief.objective}
+Core Building-Block Phrases: ${JSON.stringify(params.brief.targetTerms)}
 Current User Turn: ${userTurnNumber} of ~${params.brief.recommendedTurns}.
 ${
   shouldConsiderWrap
-    ? "This is the final turn—deliver a natural closing remark wrapping up the meeting/interview and set isComplete: true."
-    : "Keep the conversation moving naturally with a sharp follow-up question and set isComplete: false."
+    ? "This is the final turn—wrap up warmly and naturally like a real colleague ending a good chat ('Awesome, that actually clears it right up—thanks!'), and set isComplete: true."
+    : "Keep the conversation flowing smoothly on the same thread and set isComplete: false."
 }
 
 Return ONLY valid JSON:
 {
-  "partnerReply": "2-3 natural spoken sentences from ${params.brief.partnerName}",
+  "partnerReply": "1-2 natural, reactive spoken sentences from ${params.brief.partnerName}",
   "isComplete": ${shouldConsiderWrap ? "true" : "false"},
-  "nextHint": "A crisp 1-sentence suggested reply or angle the learner could use for the NEXT turn (empty string if isComplete is true)",
+  "nextHint": "A crisp Pimsleur-style whisper guiding their next reply, e.g. 'Tell ${params.brief.partnerName} that we handle that through [term] so...' (empty string if isComplete is true)",
   "coaching": {
     "scores": {
       "technicalAccuracy": 84,
@@ -268,15 +276,15 @@ Return ONLY valid JSON:
       "overall": 82
     },
     "passed": true,
-    "summaryFeedback": "1-2 sharp sentences: what sounded credible + 1 concrete improvement",
+    "summaryFeedback": "1-2 encouraging, sharp sentences: what sounded natural + 1 easy phrasing upgrade",
     "phraseUpgrades": [
       {
         "userPhrase": "exact casual phrase from the user's turn",
-        "proReplacement": "crisp executive/technical replacement",
-        "reason": "brief reason why it lands stronger"
+        "proReplacement": "natural professional phrasing",
+        "reason": "brief reason why it sounds more fluent"
       }
     ],
-    "upgradedProVersion": "Rewrite the user's own response into how a top-1% ${params.brief.yourRole} would say it aloud.",
+    "upgradedProVersion": "Rewrite the user's own reply into natural, effortless spoken English (how a fluent ${params.brief.yourRole} would actually say it aloud—never robotic).",
     "usedTargetTerms": ["terms from targetTerms used accurately"],
     "missingTargetTerms": ["remaining terms from targetTerms not yet used"]
   }

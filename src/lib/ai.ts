@@ -412,37 +412,43 @@ export async function generateCourseSyllabus(params: {
   const sampleText = params.combinedText.slice(0, 28000);
 
   if (client) {
-    const systemPrompt = `You are a master instructional designer creating a Professional-Techlingo curriculum (combining Duolingo structured mastery with Pimsleur verbal fluency).
-Your mission: Turn raw technical/professional source material into a syllabus that bridges the learner from plain-English layman intuition to technically precise terminology and executive-ready verbal dialogue.
+    const systemPrompt = `You are a master language-acquisition curriculum designer (combining Pimsleur's gradual cumulative speech building with Duolingo's structured daily path) for Professional-Techlingo.
+Your mission: Turn raw technical/professional source material into a progressive Day 1 -> Day 2 -> Day 3 -> Day 4+ fluency track that teaches professional technical speech like learning a new language—slowly building over time so each Day builds naturally on top of the words and sentences from earlier Days.
+
+Pacing Rules:
+- Keep each Unit/Day digestible: introduce 3 core "building-block" phrases per unit (not an overwhelming wall of jargon).
+- Unit 1 (Day 1) introduces the foundational everyday building phrases.
+- Unit 2 (Day 2) builds directly on Unit 1's language while adding 3 new phrases.
+- Unit 3+ gradually expand into trade-offs, nuance, and leading live conversations using all earlier phrases together.
 
 Return ONLY valid JSON matching this exact shape:
 {
   "title": "Compelling concise course title",
-  "description": "2-sentence overview of the verbal mastery outcome",
-  "domain": "Short domain label (e.g. Cloud Security, Quantitative Finance, Machine Learning)",
+  "description": "2-sentence overview of the cumulative verbal fluency journey",
+  "domain": "Short domain label (e.g. Palantir Foundry, Cloud Architecture, Quantitative Finance)",
   "accentToken": "emerald" | "amber" | "sky" | "teal",
   "units": [
     {
       "orderIndex": 1,
-      "title": "Action-oriented unit title (3-6 words)",
-      "summary": "1-sentence summary of concepts covered",
-      "laymanHook": "Plain-English intuitive hook describing the problem simply",
-      "technicalGoal": "What the learner will be able to defend/articulate professionally",
+      "title": "Conversational Day/Unit title (3-6 words)",
+      "summary": "1-sentence summary of what you'll be able to talk through naturally",
+      "laymanHook": "Plain-English intuitive hook describing the real workplace moment",
+      "technicalGoal": "What the learner will comfortably say aloud by the end of this Day",
       "sourceExcerpt": "Dense 2-4 sentence factual excerpt synthesized directly from the source material for this unit"
     }
   ],
   "lexicon": [
     {
       "unitOrderIndex": 1,
-      "term": "Exact professional term",
+      "term": "Exact professional building-block term or short phrase",
       "phoneticHint": "Pronunciation guide for tricky acronyms/terms, or empty string",
-      "laymanEquivalent": "How a casual non-expert says this",
-      "technicalDefinition": "Accurate, concise professional definition grounded in the source",
-      "proUsageExample": "A realistic spoken sentence a ${params.targetPersona} would say to ${params.targetAudience}"
+      "laymanEquivalent": "How a casual non-expert says this in everyday conversation",
+      "technicalDefinition": "Accurate, concise explanation grounded in the source",
+      "proUsageExample": "A natural spoken sentence (with contractions, conversational cadence) a ${params.targetPersona} would actually say aloud to ${params.targetAudience}"
     }
   ]
 }
-Generate 4 to 5 progressive units and 10 to 14 high-leverage lexicon terms distributed across those units.`;
+Generate 4 to 5 progressive Units (Days) and 12 to 15 building-block lexicon phrases evenly distributed (~3 per Day).`;
 
     const userPrompt = `Target Persona: ${params.targetPersona}
 Target Audience: ${params.targetAudience}
@@ -485,19 +491,27 @@ export async function generateStage1Data(params: {
     laymanEquivalent: string;
     technicalDefinition: string;
   }>;
+  priorUnitTerms?: string[];
   apiKeyOverride?: AiKeyOverrides | string | null;
   preferredModel?: string | null;
 }): Promise<Stage1Data> {
   const client = resolveAiBackend(params.apiKeyOverride, params.preferredModel);
 
   if (client) {
+    const priorNote =
+      params.priorUnitTerms && params.priorUnitTerms.length > 0
+        ? `\nCUMULATIVE LANGUAGE RULE: The learner already practiced these earlier-day building phrases: ${params.priorUnitTerms.join(
+            ", "
+          )}. Naturally weave 1–2 of those familiar phrases into the concept brief and scenarios so today feels like a direct continuation of yesterday!`
+        : "";
+
     const systemPrompt = `You design Stage 1 ("Layman Intuition") lessons for Professional-Techlingo.
-Help the learner build an ironclad intuitive mental model BEFORE drilling jargon.
+Teach like a warm, natural language coach—help the learner grasp the intuitive mental model in plain conversational English BEFORE layering technical phrases.${priorNote}
 Return ONLY valid JSON:
 {
   "conceptBrief": {
     "headline": "Engaging plain-English headline",
-    "plainEnglish": "Clear 2-3 sentence explanation with zero intimidating jargon",
+    "plainEnglish": "Clear 2-3 sentence conversational explanation with zero intimidating jargon",
     "analogy": "Memorable real-world analogy",
     "whyItMatters": "Why upgrading from casual phrasing to technical fluency here earns credibility with ${params.targetAudience}",
     "keyTakeaways": ["Takeaway 1", "Takeaway 2", "Takeaway 3"]
@@ -620,14 +634,22 @@ export async function generateStage2Data(params: {
     technicalDefinition: string;
     proUsageExample: string;
   }>;
+  priorUnitTerms?: string[];
   apiKeyOverride?: AiKeyOverrides | string | null;
   preferredModel?: string | null;
 }): Promise<Stage2Data> {
   const client = resolveAiBackend(params.apiKeyOverride, params.preferredModel);
 
   if (client) {
+    const priorNote =
+      params.priorUnitTerms && params.priorUnitTerms.length > 0
+        ? `\nCUMULATIVE LANGUAGE RULE: Naturally reuse 1–2 building phrases from earlier Days (${params.priorUnitTerms.join(
+            ", "
+          )}) inside the layman_to_pro sentences alongside today's new terms so the learner compounds their spoken fluency over time.`
+        : "";
+
     const systemPrompt = `You design Stage 2 ("Technical Precision & Register Upgrade") lessons for Professional-Techlingo.
-Train the learner to upgrade casual/layman statements into crisp, authoritative terminology for ${params.targetPersona} speaking to ${params.targetAudience}.
+Train the learner to upgrade casual statements into natural, spoken professional phrasing for a ${params.targetPersona} talking with ${params.targetAudience}. Make sentences sound like real speech (natural contractions, smooth flow—not stiff textbook definitions).${priorNote}
 Return ONLY valid JSON:
 {
   "registerPrimer": {

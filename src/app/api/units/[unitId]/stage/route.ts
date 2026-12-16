@@ -59,18 +59,29 @@ export async function POST(
       }
     }
 
-    const unitTerms = await db
+    const allCourseUnits = await db
+      .select()
+      .from(units)
+      .where(eq(units.courseId, course.id));
+
+    const priorUnitIds = new Set(
+      allCourseUnits
+        .filter((u) => u.orderIndex < unit.orderIndex)
+        .map((u) => u.id)
+    );
+
+    const allCourseTerms = await db
       .select()
       .from(lexiconTerms)
-      .where(eq(lexiconTerms.unitId, unit.id));
+      .where(eq(lexiconTerms.courseId, course.id));
 
+    const unitTerms = allCourseTerms.filter((t) => t.unitId === unit.id);
     const fallbackCourseTerms =
-      unitTerms.length > 0
-        ? unitTerms
-        : await db
-            .select()
-            .from(lexiconTerms)
-            .where(eq(lexiconTerms.courseId, course.id));
+      unitTerms.length > 0 ? unitTerms : allCourseTerms;
+    const priorUnitTerms = allCourseTerms
+      .filter((t) => t.unitId !== null && priorUnitIds.has(t.unitId))
+      .map((t) => t.term)
+      .slice(0, 6);
 
     const apiKeyOverride = extractAiKeyOverrides(request);
 
@@ -89,6 +100,7 @@ export async function POST(
           laymanEquivalent: t.laymanEquivalent,
           technicalDefinition: t.technicalDefinition,
         })),
+        priorUnitTerms,
         apiKeyOverride,
         preferredModel: profile.preferredModel,
       });
@@ -111,6 +123,7 @@ export async function POST(
           technicalDefinition: t.technicalDefinition,
           proUsageExample: t.proUsageExample,
         })),
+        priorUnitTerms,
         apiKeyOverride,
         preferredModel: profile.preferredModel,
       });

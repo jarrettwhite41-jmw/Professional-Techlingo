@@ -2,38 +2,65 @@ import { callStructuredAi, type AiKeyOverrides } from "./ai";
 
 export type PimsleurBeatKind =
   | "narrator_intro"
-  | "dialogue"
-  | "backchain_repeat"
-  | "recall_prompt"
-  | "spiral_review";
+  | "conversation_listen"
+  | "building_word"
+  | "sentence_variation"
+  | "guided_reply"
+  | "spiral_conversation"
+  | "finale_reenactment";
 
 export interface PimsleurBeat {
   id: string;
   kind: PimsleurBeatKind;
-  speakerLabel: string;
-  /** Spoken setup/prompt delivered by the narrator or dialogue speaker */
+  speakerLabel: string; // e.g. "Coach", "Maya", "Devon"
+  /** Exact spoken line delivered by the speaker before any pause */
   spokenPrompt: string;
-  /** Optional layman phrasing cue to avoid / translate from */
+  /** Optional conversational partner line spoken right before your turn */
+  partnerLine?: string;
+  /** Plain-English intent cue (like Pimsleur's "How do you say...?") */
   laymanCue?: string;
   /** Seconds of silence for the learner to speak aloud (0 for pure listening beats) */
   pauseSeconds: number;
-  /** Optional model executive phrasing revealed & spoken after the pause */
+  /** Natural spoken response revealed & spoken after the pause */
   modelAnswer?: string;
   /** Short shadow-and-repeat pause after hearing the model answer */
   shadowSeconds?: number;
-  /** Highlighted target terms covered in this beat */
-  targetTerms: string[];
-  /** Concise coaching note visible in follow-along transcript */
+  /** Crucial building-block words recurring in this beat */
+  buildingWords: string[];
+  /** Brief visual follow-along note */
   coachingNote?: string;
+}
+
+export interface StudyBookletItem {
+  id: string;
+  title: string;
+  format: "Conversation Excerpt" | "Slack Thread" | "Read-Aloud Passage";
+  lines: Array<{
+    speaker?: string;
+    text: string;
+    highlightedWords: string[];
+  }>;
+  plainEnglishGist: string;
 }
 
 export interface PimsleurChapter {
   chapterNumber: number;
   totalChapters: number;
+  dayNumber: number;
   title: string;
+  storylineSetting: string;
   estimatedMinutes: number;
-  focusTerms: string[];
+  /** The 3-4 core building-block words/phrases slowly mastered in this chapter */
+  buildingWords: Array<{
+    phrase: string;
+    laymanMeaning: string;
+    pronunciationTip?: string;
+  }>;
+  /** Words carried forward from earlier chapters/days */
+  carriedOverWords: string[];
   beats: PimsleurBeat[];
+  /** Pimsleur-style Study Booklet / Read-Aloud Companion using ONLY unlocked vocabulary */
+  studyBooklet: StudyBookletItem[];
 }
 
 export async function generatePimsleurChapter(params: {
@@ -41,6 +68,7 @@ export async function generatePimsleurChapter(params: {
   courseDomain: string;
   targetPersona: string;
   targetAudience: string;
+  dayNumber: number;
   chapterNumber: number;
   totalChapters: number;
   focusUnits: Array<{ title: string; summary: string; sourceExcerpt: string }>;
@@ -61,68 +89,99 @@ export async function generatePimsleurChapter(params: {
   const isFirst = params.chapterNumber === 1;
   const isFinal = params.chapterNumber === params.totalChapters;
 
-  const systemPrompt = `You are a master Pimsleur-method audio curriculum producer for Professional-Techlingo.
-Create Chapter ${params.chapterNumber} of ${params.totalChapters} (~5 minutes of spoken listen-pause-repeat-follow-along audio) designed to upgrade a learner from layman intuition to natural, executive-ready spoken fluency as a ${params.targetPersona} addressing ${params.targetAudience}.
-
-Follow the authentic Pimsleur cadence across 10 to 12 tightly paced beats:
-1. ${
-    isFirst
-      ? "narrator_intro: Warm spoken welcome introducing this 5-minute chapter and the real workplace context."
-      : "narrator_intro: Smooth transition into Chapter " +
-        params.chapterNumber +
-        ", linking back to earlier concepts."
-  }
-2. Two "dialogue" beats (pauseSeconds: 0): Let the learner listen to a crisp 2-turn realistic workplace exchange (Stakeholder asks a question → Expert answers naturally using the target terminology).
-3. Three "backchain_repeat" beats (pauseSeconds: 5, shadowSeconds: 4): Break down 2–3 core technical terms. Explain the plain-English meaning briefly, model the exact professional term and a short phrase, and prompt "Listen and repeat aloud."
-4. Three to four "recall_prompt" beats (pauseSeconds: 7 to 9, shadowSeconds: 4): Give a realistic workplace cue ("Imagine a client asks... How do you say that professionally without saying '...'?"), leave silence for the learner to speak aloud, then deliver the crisp modelAnswer to compare and shadow.
-5. ${
-    params.spiralReviewTerms.length > 0
-      ? "Two 'spiral_review' beats (pauseSeconds: 8, shadowSeconds: 4): Explicitly recall terms from earlier chapters in a brand-new scenario (Pimsleur graduated interval recall!)."
-      : "One synthesis 'recall_prompt' beat (pauseSeconds: 9, shadowSeconds: 5): Combine the chapter's terms into one confident 2-sentence executive summary."
-  }
+  const systemPrompt = `You are a master Pimsleur-method language designer for Professional-Techlingo.
+Treat technical & professional fluency EXACTLY like teaching someone to speak Spanish fluently through Pimsleur:
+- NEVER read textbook definitions or isolated quiz questions!
+- Instead, the ENTIRE 5-minute chapter is ONE continuous, natural workplace conversation between two colleagues—Maya (a curious colleague/stakeholder) and Devon (a fluent ${params.targetPersona})—guided by a warm, calm Coach voice.
+- Focus on ONLY 3 crucial "building-block" words/phrases in this chapter, and repeat those exact words organically inside 5–6 DIFFERENT natural everyday sentences so the learner absorbs how they sound in real speech!
+- Start SMALL (2–4 word building phrases) → expand into short natural sentences → expand into flowing back-and-forth replies inside the actual conversation!
 ${
-  isFinal
-    ? "End with a celebratory closing synthesis beat where the learner delivers a confident full-picture explanation effortlessly."
+  params.spiralReviewTerms.length > 0
+    ? `- CUMULATIVE LANGUAGE RULE: Weave at least 2 words from earlier chapters/days (${params.spiralReviewTerms
+        .map((t) => t.term)
+        .join(", ")}) naturally into Maya & Devon's new sentences so each chapter builds on top of what came before!`
     : ""
 }
 
-Keep every spokenPrompt and modelAnswer natural, conversational, and pleasant to hear read aloud via TTS (avoid raw markdown symbols, bullets, or awkward punctuation).
+Design 12 tightly paced beats following the authentic Pimsleur arc:
+1. "narrator_intro" (pauseSeconds: 0, speakerLabel: "Coach"): Warm 1-2 sentence setup: "${
+    isFirst
+      ? "Listen to this quick conversation between Maya and Devon. Don't worry if some of the technical phrases sound new—by the end of this lesson you'll speak them effortlessly."
+      : "Let's pick up right where Maya and Devon left off, adding three new building phrases while keeping what you just learned active."
+  }"
+2–5. FOUR "conversation_listen" beats (pauseSeconds: 0, alternating speakerLabel "Maya" and "Devon"): A natural, human 4-line workplace conversation (with contractions, realistic cadence, 1-2 short sentences each—NOT stiff paragraphs!) featuring this chapter's 3 building-block words naturally in context.
+6–7. TWO "building_word" beats (pauseSeconds: 5, shadowSeconds: 3, speakerLabel: "Coach"): Isolate building word #1 and #2. Give the plain-English intuition in 1 short sentence, model the short phrase (e.g. "at the Ontology layer"), and invite the learner to say it aloud.
+8–9. TWO "sentence_variation" beats (pauseSeconds: 7, shadowSeconds: 4, speakerLabel: "Coach"): Reuse those EXACT same building words inside DIFFERENT everyday workplace sentences (expanding slowly from short phrase → full natural sentence!).
+10–11. TWO "guided_reply" or "spiral_conversation" beats (pauseSeconds: 8, shadowSeconds: 4, speakerLabel: "Coach"): Include a "partnerLine" spoken by Maya (natural question/comment), then Coach prompts ("How would you reply naturally using...?"), pause for the learner to answer Maya directly, then Devon delivers the smooth modelAnswer to compare & shadow!
+12. "finale_reenactment" (pauseSeconds: 9, shadowSeconds: 5, speakerLabel: "Coach"): ${
+    isFinal
+      ? "Grand Finale! Maya delivers her real opening question from earlier, and the learner answers smoothly in full conversational flow using all the building words together!"
+      : "Chapter Wrap! Maya asks a natural follow-up combining this chapter's building phrases, and the learner replies smoothly to bridge into the next chapter."
+  }
+
+ALSO generate a "studyBooklet" (2 short Read-Aloud items, just like Pimsleur's Reading Booklet):
+- Item 1: The full 4-line natural conversation between Maya & Devon so the user can read it aloud smoothly and tap to hear it.
+- Item 2: A short realistic Slack message or quick hallway read-aloud passage using ONLY this chapter's building words + earlier carried-over words (zero unexplained jargon!).
+
+Keep ALL spoken text natural, conversational, and pleasant to hear read aloud (use contractions like "we're", "don't", "that's"; avoid raw markdown, bullets, or stiff academic prose).
 
 Return ONLY valid JSON:
 {
   "chapterNumber": ${params.chapterNumber},
   "totalChapters": ${params.totalChapters},
-  "title": "Crisp chapter title (3-6 words)",
+  "dayNumber": ${params.dayNumber},
+  "title": "Short conversational chapter title (3-6 words)",
+  "storylineSetting": "1-sentence setting (e.g. 'Hallway sync with Maya before the client architecture walkthrough')",
   "estimatedMinutes": 5,
-  "focusTerms": ["term1", "term2", "term3"],
+  "buildingWords": [
+    {
+      "phrase": "Exact building-block word or short phrase",
+      "laymanMeaning": "Simple everyday meaning (4-10 words)",
+      "pronunciationTip": "Optional phonetic cue or empty string"
+    }
+  ],
+  "carriedOverWords": ["Earlier terms recycled in this chapter"],
   "beats": [
     {
       "id": "ch${params.chapterNumber}-b1",
-      "kind": "narrator_intro" | "dialogue" | "backchain_repeat" | "recall_prompt" | "spiral_review",
-      "speakerLabel": "Narrator" | "Stakeholder" | "Expert",
-      "spokenPrompt": "Exact spoken script to read aloud before any pause",
-      "laymanCue": "Optional casual phrase to avoid or upgrade",
+      "kind": "narrator_intro" | "conversation_listen" | "building_word" | "sentence_variation" | "guided_reply" | "spiral_conversation" | "finale_reenactment",
+      "speakerLabel": "Coach" | "Maya" | "Devon",
+      "spokenPrompt": "Spoken instruction or conversation line",
+      "partnerLine": "Optional natural line spoken by Maya right before the learner's turn (for guided_reply / spiral_conversation / finale_reenactment)",
+      "laymanCue": "Optional plain-English intent cue",
       "pauseSeconds": 0,
-      "modelAnswer": "Optional crisp professional phrasing spoken AFTER the pause (omit or empty string if pauseSeconds is 0)",
+      "modelAnswer": "Natural spoken phrase/reply revealed after the pause (empty string if pauseSeconds is 0)",
       "shadowSeconds": 4,
-      "targetTerms": ["term1"],
-      "coachingNote": "Brief visual follow-along note explaining why this phrasing sounds authoritative"
+      "buildingWords": ["phrase1"],
+      "coachingNote": "Short conversational nuance tip"
+    }
+  ],
+  "studyBooklet": [
+    {
+      "id": "sb-${params.chapterNumber}-1",
+      "title": "Read-Aloud Conversation: ...",
+      "format": "Conversation Excerpt",
+      "lines": [
+        { "speaker": "Maya", "text": "...", "highlightedWords": ["phrase1"] },
+        { "speaker": "Devon", "text": "...", "highlightedWords": ["phrase1", "phrase2"] }
+      ],
+      "plainEnglishGist": "What they are casually agreeing on in plain English"
     }
   ]
 }`;
 
   const userPrompt = `Course: ${params.courseTitle} (${params.courseDomain})
-Target Persona: ${params.targetPersona} → ${params.targetAudience}
-Chapter: ${params.chapterNumber} of ${params.totalChapters}
+Day ${params.dayNumber} · Chapter ${params.chapterNumber} of ${params.totalChapters}
+Learner Persona: ${params.targetPersona} talking naturally with ${params.targetAudience}
 
-Focus Material for This Chapter:
+Unit Context:
 ${JSON.stringify(params.focusUnits)}
 
-Focus Lexicon Terms for This Chapter:
-${JSON.stringify(params.focusTerms)}
+3 Building-Block Terms to Introduce & Repeat Across Sentences:
+${JSON.stringify(params.focusTerms.slice(0, 3))}
 
-Earlier Terms to Spiral-Review (Pimsleur Graduated Recall):
-${JSON.stringify(params.spiralReviewTerms)}`;
+Carried-Over Terms from Earlier Days/Chapters to Weave Naturally Into New Sentences:
+${JSON.stringify(params.spiralReviewTerms.slice(0, 4))}`;
 
   const aiResult = await callStructuredAi<PimsleurChapter>({
     systemPrompt,
@@ -136,17 +195,31 @@ ${JSON.stringify(params.spiralReviewTerms)}`;
       ...aiResult,
       chapterNumber: params.chapterNumber,
       totalChapters: params.totalChapters,
+      dayNumber: params.dayNumber,
       estimatedMinutes: aiResult.estimatedMinutes || 5,
+      buildingWords: Array.isArray(aiResult.buildingWords)
+        ? aiResult.buildingWords
+        : params.focusTerms.slice(0, 3).map((t) => ({
+            phrase: t.term,
+            laymanMeaning: t.laymanEquivalent,
+          })),
+      carriedOverWords: Array.isArray(aiResult.carriedOverWords)
+        ? aiResult.carriedOverWords
+        : params.spiralReviewTerms.map((t) => t.term),
+      studyBooklet: Array.isArray(aiResult.studyBooklet)
+        ? aiResult.studyBooklet
+        : [],
     };
   }
 
-  return buildFallbackChapter(params);
+  return buildFallbackConversationChapter(params);
 }
 
-function buildFallbackChapter(params: {
+function buildFallbackConversationChapter(params: {
   courseTitle: string;
   targetPersona: string;
   targetAudience: string;
+  dayNumber: number;
   chapterNumber: number;
   totalChapters: number;
   focusUnits: Array<{ title: string; summary: string; sourceExcerpt: string }>;
@@ -164,142 +237,212 @@ function buildFallbackChapter(params: {
 }): PimsleurChapter {
   const unit = params.focusUnits[0] ?? {
     title: params.courseTitle,
-    summary: `Core professional fluency for ${params.courseTitle}.`,
+    summary: `Natural workplace fluency for ${params.courseTitle}.`,
     sourceExcerpt: "",
   };
-  const terms = params.focusTerms;
-  const t0 = terms[0] ?? {
+  const t0 = params.focusTerms[0] ?? {
     term: unit.title,
-    laymanEquivalent: "how this works in simple terms",
+    laymanEquivalent: "how this holds together",
     technicalDefinition: unit.summary,
-    proUsageExample: `As a ${params.targetPersona}, we standardize on ${unit.title} to keep operations predictable.`,
+    proUsageExample: `We handle that cleanly with ${unit.title} so nothing breaks unexpectedly.`,
   };
-  const t1 = terms[1] ?? t0;
-  const t2 = terms[2] ?? t1;
+  const t1 = params.focusTerms[1] ?? t0;
+  const t2 = params.focusTerms[2] ?? t1;
+  const carried = params.spiralReviewTerms[0];
+
+  const setting = `Quick coffee sync with Maya before the ${unit.title} review`;
+  const dialogue1 = `Hey Devon, before we walk into the room—how should I explain ${t0.laymanEquivalent.toLowerCase()} without sounding too hand-wavy?`;
+  const dialogue2 = `Keep it super simple: just tell them we rely on ${t0.term}. That immediately signals we designed for it properly.`;
+  const dialogue3 = `Got it. And what if they ask about ${t1.laymanEquivalent.toLowerCase()}?`;
+  const dialogue4 = carried
+    ? `Then tie it right into ${t1.term}—just like how we already use ${carried.term} to keep the whole flow predictable.`
+    : `Then mention ${t1.term}—and if they dig deeper, connect it to ${t2.term} so they see the full picture.`;
 
   const beats: PimsleurBeat[] = [
     {
       id: `ch${params.chapterNumber}-b1`,
       kind: "narrator_intro",
-      speakerLabel: "Narrator",
-      spokenPrompt: `Welcome to Chapter ${params.chapterNumber} of ${params.totalChapters} for ${params.courseTitle}. Relax, listen closely, and speak aloud whenever you hear the chime. First, listen to a brief exchange on ${unit.title}.`,
+      speakerLabel: "Coach",
+      spokenPrompt: `Day ${params.dayNumber}, Chapter ${params.chapterNumber}. Listen to a short, natural conversation between Maya and Devon right before a team sync. Don't try to memorize anything yet—just absorb the rhythm.`,
       pauseSeconds: 0,
-      targetTerms: terms.slice(0, 3).map((t) => t.term),
-      coachingNote: `Focus: ${unit.title}`,
+      buildingWords: [t0.term, t1.term],
+      coachingNote: setting,
     },
     {
       id: `ch${params.chapterNumber}-b2`,
-      kind: "dialogue",
-      speakerLabel: "Stakeholder",
-      spokenPrompt: `Can you walk me through how we handle ${t0.laymanEquivalent.toLowerCase()} without introducing unnecessary risk?`,
+      kind: "conversation_listen",
+      speakerLabel: "Maya",
+      spokenPrompt: dialogue1,
       pauseSeconds: 0,
-      targetTerms: [t0.term],
-      coachingNote: "Notice the plain-English question from the stakeholder.",
+      buildingWords: [t0.term],
+      coachingNote: "Notice how Maya asks the question in everyday plain English.",
     },
     {
       id: `ch${params.chapterNumber}-b3`,
-      kind: "dialogue",
-      speakerLabel: "Expert",
-      spokenPrompt: t0.proUsageExample,
+      kind: "conversation_listen",
+      speakerLabel: "Devon",
+      spokenPrompt: dialogue2,
       pauseSeconds: 0,
-      targetTerms: [t0.term],
-      coachingNote: `Hear how cleanly "${t0.term}" elevates the register.`,
+      buildingWords: [t0.term],
+      coachingNote: `Devon introduces "${t0.term}" naturally without sounding stiff.`,
     },
     {
       id: `ch${params.chapterNumber}-b4`,
-      kind: "backchain_repeat",
-      speakerLabel: "Narrator",
-      spokenPrompt: `Let's build that phrase step by step. The core technical term for "${t0.laymanEquivalent}" is "${t0.term}". Say that term aloud clearly after the chime.`,
+      kind: "conversation_listen",
+      speakerLabel: "Maya",
+      spokenPrompt: dialogue3,
+      pauseSeconds: 0,
+      buildingWords: [t1.term],
+    },
+    {
+      id: `ch${params.chapterNumber}-b5`,
+      kind: "conversation_listen",
+      speakerLabel: "Devon",
+      spokenPrompt: dialogue4,
+      pauseSeconds: 0,
+      buildingWords: carried ? [t1.term, carried.term] : [t1.term, t2.term],
+    },
+    {
+      id: `ch${params.chapterNumber}-b6`,
+      kind: "building_word",
+      speakerLabel: "Coach",
+      spokenPrompt: `Let's start with the first building block. When you mean "${t0.laymanEquivalent}", the natural phrase is "${t0.term}". Say "${t0.term}" aloud after the chime.`,
       laymanCue: t0.laymanEquivalent,
       pauseSeconds: 5,
       modelAnswer: t0.term,
       shadowSeconds: 3,
-      targetTerms: [t0.term],
-      coachingNote: t0.technicalDefinition,
+      buildingWords: [t0.term],
+      coachingNote: "Start with just the crisp core phrase.",
     },
     {
-      id: `ch${params.chapterNumber}-b5`,
-      kind: "backchain_repeat",
-      speakerLabel: "Narrator",
-      spokenPrompt: `Great. Now listen and repeat the full professional sentence using ${t0.term}: "${t0.proUsageExample}". Your turn after the chime.`,
-      pauseSeconds: 7,
-      modelAnswer: t0.proUsageExample,
-      shadowSeconds: 4,
-      targetTerms: [t0.term],
-      coachingNote: "Focus on smooth cadence without filler words.",
+      id: `ch${params.chapterNumber}-b7`,
+      kind: "sentence_variation",
+      speakerLabel: "Coach",
+      spokenPrompt: `Now put "${t0.term}" into a short, natural sentence you'd say in a meeting: "We rely on ${t0.term} here." Try saying that smoothly.`,
+      laymanCue: `Say naturally that we rely on ${t0.term}`,
+      pauseSeconds: 6,
+      modelAnswer: `We rely on ${t0.term} here.`,
+      shadowSeconds: 3,
+      buildingWords: [t0.term],
+      coachingNote: "Short, conversational sentences stick much faster than long definitions.",
     },
     {
-      id: `ch${params.chapterNumber}-b6`,
-      kind: "backchain_repeat",
-      speakerLabel: "Narrator",
-      spokenPrompt: `Next concept: when someone casually says "${t1.laymanEquivalent}", a ${params.targetPersona} says "${t1.term}". Repeat "${t1.term}" aloud.`,
+      id: `ch${params.chapterNumber}-b8`,
+      kind: "building_word",
+      speakerLabel: "Coach",
+      spokenPrompt: `Now let's bring in our second building word. For "${t1.laymanEquivalent}", you'll say "${t1.term}". Listen and repeat: "${t1.term}".`,
       laymanCue: t1.laymanEquivalent,
       pauseSeconds: 5,
       modelAnswer: t1.term,
       shadowSeconds: 3,
-      targetTerms: [t1.term],
-      coachingNote: t1.technicalDefinition,
+      buildingWords: [t1.term],
     },
     {
-      id: `ch${params.chapterNumber}-b7`,
-      kind: "recall_prompt",
-      speakerLabel: "Narrator",
-      spokenPrompt: `Now put it into practice. Imagine ${params.targetAudience} asks how we address "${t1.laymanEquivalent}". Give your upgraded professional response aloud.`,
-      laymanCue: `Avoid saying: "${t1.laymanEquivalent}"`,
-      pauseSeconds: 8,
-      modelAnswer: t1.proUsageExample,
+      id: `ch${params.chapterNumber}-b9`,
+      kind: "sentence_variation",
+      speakerLabel: "Coach",
+      spokenPrompt: `Let's hear "${t0.term}" and "${t1.term}" together in a brand-new sentence. How would you tell a teammate that we pair ${t0.term} with ${t1.term} so things stay reliable?`,
+      laymanCue: `Pair "${t0.term}" and "${t1.term}" in one natural sentence`,
+      pauseSeconds: 7,
+      modelAnswer: `We pair ${t0.term} with ${t1.term} so the system stays predictable under pressure.`,
       shadowSeconds: 4,
-      targetTerms: [t1.term],
-      coachingNote: `Compare your answer to the model phrasing using ${t1.term}.`,
+      buildingWords: [t0.term, t1.term],
+      coachingNote: "Repeating the same building words in a new sentence cements fluency.",
     },
     {
-      id: `ch${params.chapterNumber}-b8`,
-      kind: "recall_prompt",
-      speakerLabel: "Narrator",
-      spokenPrompt: `Let's test recall on "${t2.term}". How would you explain "${t2.laymanEquivalent}" in a design review or executive briefing? Speak aloud now.`,
-      laymanCue: t2.laymanEquivalent,
+      id: `ch${params.chapterNumber}-b10`,
+      kind: "guided_reply",
+      speakerLabel: "Coach",
+      partnerLine: `Wait—so if something hiccups in production, how do we keep from breaking things?`,
+      spokenPrompt: `Maya just asked you a real question. Reply naturally as Devon using "${t0.term}".`,
+      laymanCue: `Answer Maya naturally using "${t0.term}"`,
       pauseSeconds: 8,
-      modelAnswer: t2.proUsageExample,
+      modelAnswer: t0.proUsageExample,
       shadowSeconds: 4,
-      targetTerms: [t2.term],
-      coachingNote: t2.technicalDefinition,
+      buildingWords: [t0.term],
+      coachingNote: "Speak directly to Maya as if you're standing in the hallway.",
+    },
+    ...(carried
+      ? [
+          {
+            id: `ch${params.chapterNumber}-b11`,
+            kind: "spiral_conversation" as const,
+            speakerLabel: "Coach",
+            partnerLine: `And how does that connect to what we talked about earlier with ${carried.laymanEquivalent.toLowerCase()}?`,
+            spokenPrompt: `Remember "${carried.term}" from earlier? Connect "${carried.term}" with today's phrase "${t1.term}" in one smooth reply.`,
+            laymanCue: `Blend earlier phrase "${carried.term}" with "${t1.term}"`,
+            pauseSeconds: 8,
+            modelAnswer: `They work hand in hand—${carried.term} gives us the foundation, and ${t1.term} keeps the flow resilient when traffic spikes.`,
+            shadowSeconds: 4,
+            buildingWords: [carried.term, t1.term],
+            coachingNote: "Cumulative recall: weaving earlier language naturally into today's conversation.",
+          },
+        ]
+      : []),
+    {
+      id: `ch${params.chapterNumber}-b12`,
+      kind: "finale_reenactment",
+      speakerLabel: "Coach",
+      partnerLine: dialogue1,
+      spokenPrompt: `Finale! You're back in the opening conversation with Maya. Answer her naturally in your own words using "${t0.term}" and "${t1.term}".`,
+      laymanCue: `Play Devon's part naturally using ${t0.term} and ${t1.term}`,
+      pauseSeconds: 9,
+      modelAnswer: `${dialogue2} And if they ask follow-ups, we also lean on ${t1.term}.`,
+      shadowSeconds: 5,
+      buildingWords: [t0.term, t1.term],
+      coachingNote: "Notice how effortless that same conversation feels compared to 5 minutes ago!",
     },
   ];
-
-  if (params.spiralReviewTerms.length > 0) {
-    const rev = params.spiralReviewTerms[0];
-    beats.push({
-      id: `ch${params.chapterNumber}-b9`,
-      kind: "spiral_review",
-      speakerLabel: "Narrator",
-      spokenPrompt: `Graduated recall check from earlier in this session: do you still remember the professional way to say "${rev.laymanEquivalent}"? Try saying a full sentence aloud.`,
-      laymanCue: rev.laymanEquivalent,
-      pauseSeconds: 8,
-      modelAnswer: rev.proUsageExample,
-      shadowSeconds: 4,
-      targetTerms: [rev.term],
-      coachingNote: `Spiral recall cements "${rev.term}" into long-term active speech.`,
-    });
-  }
-
-  beats.push({
-    id: `ch${params.chapterNumber}-b10`,
-    kind: "recall_prompt",
-    speakerLabel: "Narrator",
-    spokenPrompt: `Final chapter synthesis: combine ${t0.term} and ${t1.term} into a crisp 10-second explanation for ${params.targetAudience}. Go ahead after the chime.`,
-    pauseSeconds: 9,
-    modelAnswer: `${t0.proUsageExample} Furthermore, ${t1.proUsageExample}`,
-    shadowSeconds: 5,
-    targetTerms: Array.from(new Set([t0.term, t1.term])),
-    coachingNote: "Shadow the full synthesis once more to lock in fluency.",
-  });
 
   return {
     chapterNumber: params.chapterNumber,
     totalChapters: params.totalChapters,
+    dayNumber: params.dayNumber,
     title: unit.title,
+    storylineSetting: setting,
     estimatedMinutes: 5,
-    focusTerms: Array.from(new Set([t0.term, t1.term, t2.term])),
+    buildingWords: [
+      { phrase: t0.term, laymanMeaning: t0.laymanEquivalent },
+      ...(t1.term !== t0.term
+        ? [{ phrase: t1.term, laymanMeaning: t1.laymanEquivalent }]
+        : []),
+      ...(t2.term !== t1.term && t2.term !== t0.term
+        ? [{ phrase: t2.term, laymanMeaning: t2.laymanEquivalent }]
+        : []),
+    ],
+    carriedOverWords: params.spiralReviewTerms.map((t) => t.term),
     beats,
+    studyBooklet: [
+      {
+        id: `sb-${params.chapterNumber}-1`,
+        title: `Dialogue Transcript: ${unit.title}`,
+        format: "Conversation Excerpt",
+        lines: [
+          { speaker: "Maya", text: dialogue1, highlightedWords: [] },
+          { speaker: "Devon", text: dialogue2, highlightedWords: [t0.term] },
+          { speaker: "Maya", text: dialogue3, highlightedWords: [] },
+          {
+            speaker: "Devon",
+            text: dialogue4,
+            highlightedWords: carried ? [t1.term, carried.term] : [t1.term, t2.term],
+          },
+        ],
+        plainEnglishGist: `Maya wants a simple, credible way to explain ${t0.laymanEquivalent.toLowerCase()} and ${t1.laymanEquivalent.toLowerCase()} before a meeting, and Devon shows her the exact phrases that land well.`,
+      },
+      {
+        id: `sb-${params.chapterNumber}-2`,
+        title: "Read-Aloud Slack Follow-Up",
+        format: "Slack Thread",
+        lines: [
+          {
+            speaker: "Devon (Read aloud smoothly)",
+            text: `Quick recap from our sync: ${t0.proUsageExample} On top of that, ${t1.proUsageExample}`,
+            highlightedWords: [t0.term, t1.term],
+          },
+        ],
+        plainEnglishGist:
+          "Read this short Slack update aloud twice to practice saying the building-block phrases at natural conversational speed.",
+      },
+    ],
   };
 }

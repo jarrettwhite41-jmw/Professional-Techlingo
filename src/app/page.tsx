@@ -32,6 +32,7 @@ interface UnitOverview {
   stage3Completed: boolean;
   checkpointPassed: boolean;
   masteryScore: number;
+  buildingTerms?: string[];
 }
 
 interface CourseOverview {
@@ -375,17 +376,29 @@ export default function HomePage() {
                       <div className="flex flex-col sm:flex-row sm:items-start gap-4">
                         <MasteryRing
                           percent={unit.masteryScore}
-                          label={`U${unit.orderIndex}`}
+                          label={`D${unit.orderIndex}`}
                           locked={locked}
                         />
 
                         <div className="flex-1 min-w-0 space-y-4">
                           <div className="flex flex-wrap items-start justify-between gap-2">
                             <div>
-                              <span className="text-[11px] font-mono font-semibold uppercase tracking-wider text-[var(--text-muted)]">
-                                Unit {unit.orderIndex}
-                                {unit.checkpointPassed ? " · Mastered" : ""}
-                              </span>
+                              <div className="flex flex-wrap items-center gap-2 text-[11px] font-mono font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+                                <span>Day {unit.orderIndex}</span>
+                                {unit.orderIndex > 1 && (
+                                  <span className="px-2 py-0.5 rounded bg-amber-500/12 text-amber-600 dark:text-amber-400 normal-case font-sans">
+                                    Builds on Day 1
+                                    {unit.orderIndex > 2
+                                      ? `–${unit.orderIndex - 1}`
+                                      : ""}
+                                  </span>
+                                )}
+                                {unit.checkpointPassed && (
+                                  <span className="text-[var(--accent-emerald)]">
+                                    · Mastered
+                                  </span>
+                                )}
+                              </div>
                               <h3 className="text-base sm:text-lg font-bold tracking-tight mt-0.5">
                                 {unit.title}
                               </h3>
@@ -396,6 +409,23 @@ export default function HomePage() {
                               </span>
                             )}
                           </div>
+
+                          {/* Core Building-Block Phrases for this Day */}
+                          {unit.buildingTerms && unit.buildingTerms.length > 0 && (
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span className="text-[10px] font-bold uppercase tracking-wider text-[var(--text-muted)] mr-1">
+                                New Phrases:
+                              </span>
+                              {unit.buildingTerms.map((term) => (
+                                <span
+                                  key={term}
+                                  className="px-2.5 py-0.5 rounded-md bg-[var(--accent-emerald-soft)] text-[var(--accent-emerald)] font-mono text-[11px] font-semibold"
+                                >
+                                  {term}
+                                </span>
+                              ))}
+                            </div>
+                          )}
 
                           <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5 text-xs">
                             <div className="p-3 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-hairline)]">

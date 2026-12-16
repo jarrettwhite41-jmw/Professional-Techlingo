@@ -41,7 +41,9 @@ export default function DialogueLabPage() {
   // Setup configuration
   const [mode, setMode] = useState<DialogueModeId>("tech_interview");
   const [pressure, setPressure] = useState<DialoguePressure>("realistic");
-  const [coachingStyle, setCoachingStyle] = useState<"live" | "debrief">("live");
+  const [coachingStyle, setCoachingStyle] = useState<
+    "guided" | "live" | "debrief"
+  >("guided");
   const [autoSpeak, setAutoSpeak] = useState(true);
   const [customContext, setCustomContext] = useState("");
 
@@ -99,10 +101,13 @@ export default function DialogueLabPage() {
           customContext: customContext.trim() || undefined,
         }),
       });
-      const json = (await res.json()) as {
-        brief?: ActiveDialogueBrief;
-        error?: string;
-      };
+      const text = await res.text();
+      let json: { brief?: ActiveDialogueBrief; error?: string } = {};
+      try {
+        json = JSON.parse(text) as { brief?: ActiveDialogueBrief; error?: string };
+      } catch {
+        throw new Error(`Server returned HTTP ${res.status}`);
+      }
       if (!res.ok || !json.brief) {
         throw new Error(json.error || "Could not launch conversation");
       }
@@ -116,7 +121,7 @@ export default function DialogueLabPage() {
         },
       ]);
       setCurrentHint(json.brief.starterHints?.[0] || "");
-      setShowHint(false);
+      setShowHint(coachingStyle === "guided");
       setUsedTerms(new Set());
       setLatestCoaching(null);
       setConversationEnded(false);
@@ -176,7 +181,10 @@ export default function DialogueLabPage() {
         json.coaching.usedTargetTerms.forEach((t) => next.add(t));
         return next;
       });
-      if (json.nextHint) setCurrentHint(json.nextHint);
+      if (json.nextHint) {
+        setCurrentHint(json.nextHint);
+        if (coachingStyle === "guided") setShowHint(true);
+      }
 
       const updated: RoleplayTurn[] = [
         ...turns,
@@ -233,7 +241,7 @@ export default function DialogueLabPage() {
         fluencyScore: flu,
       }),
     });
-    const json = (await res.json()) as {
+    const json = (await res.json().catch(() => ({}))) as {
       xpEarned?: number;
       profile?: ProfileSummary;
     };
@@ -262,9 +270,9 @@ export default function DialogueLabPage() {
                 Dialogue &amp; Interview Simulator
               </h1>
               <p className="text-sm text-[var(--text-secondary)] mt-1">
-                Rehearse realistic back-and-forth workplace meetings and
-                technical interviews by voice or text, grounded directly in your
-                courses.
+                Rehearse natural back-and-forth workplace conversations and
+                technical interviews by voice or text—with optional Pimsleur-style
+                whispered cues so you stay in effortless flow.
               </p>
             </div>
 
@@ -294,31 +302,29 @@ export default function DialogueLabPage() {
 
                 <div>
                   <span className="block text-xs font-bold uppercase tracking-wider text-[var(--text-muted)] mb-1.5">
-                    2. Coaching &amp; Voice Mode
+                    2. Coaching &amp; Flow Style
                   </span>
-                  <div className="grid grid-cols-2 gap-2">
-                    <button
-                      type="button"
-                      onClick={() => setCoachingStyle("live")}
-                      className={`px-3 py-2.5 rounded-xl border text-xs font-bold transition-all ${
-                        coachingStyle === "live"
-                          ? "bg-[var(--accent-emerald-soft)] border-[var(--accent-emerald)] text-[var(--accent-emerald)]"
-                          : "bg-[var(--bg-elevated)] border-[var(--border-hairline)] text-[var(--text-secondary)]"
-                      }`}
-                    >
-                      Live Coach
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setCoachingStyle("debrief")}
-                      className={`px-3 py-2.5 rounded-xl border text-xs font-bold transition-all ${
-                        coachingStyle === "debrief"
-                          ? "bg-[var(--accent-emerald-soft)] border-[var(--accent-emerald)] text-[var(--accent-emerald)]"
-                          : "bg-[var(--bg-elevated)] border-[var(--border-hairline)] text-[var(--text-secondary)]"
-                      }`}
-                    >
-                      Interview Realism
-                    </button>
+                  <div className="grid grid-cols-3 gap-1.5">
+                    {(
+                      [
+                        { id: "guided", label: "Guided Flow" },
+                        { id: "live", label: "Live Coach" },
+                        { id: "debrief", label: "Realism" },
+                      ] as const
+                    ).map((opt) => (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => setCoachingStyle(opt.id)}
+                        className={`px-2 py-2.5 rounded-xl border text-xs font-bold transition-all ${
+                          coachingStyle === opt.id
+                            ? "bg-[var(--accent-emerald-soft)] border-[var(--accent-emerald)] text-[var(--accent-emerald)]"
+                            : "bg-[var(--bg-elevated)] border-[var(--border-hairline)] text-[var(--text-secondary)]"
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
                   </div>
                 </div>
               </div>
@@ -643,8 +649,8 @@ export default function DialogueLabPage() {
               </div>
             )}
 
-            {/* Live Coaching Card (shown immediately in Live Coach mode) */}
-            {coachingStyle === "live" && latestCoaching && (
+            {/* Live Coaching Card (shown in Guided Flow and Live Coach modes) */}
+            {coachingStyle !== "debrief" && latestCoaching && (
               <RegisterCoachingCard
                 evaluation={latestCoaching}
                 onRepeatRequested={() => {

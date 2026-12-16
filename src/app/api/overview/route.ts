@@ -66,6 +66,10 @@ export async function GET(request: Request) {
           stage3Completed: u.stage3Completed,
           checkpointPassed: u.checkpointPassed,
           masteryScore: u.masteryScore,
+          buildingTerms: cTerms
+            .filter((t) => t.unitId === u.id)
+            .map((t) => t.term)
+            .slice(0, 4),
         })),
       };
     });
