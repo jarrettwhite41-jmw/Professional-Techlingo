@@ -6,6 +6,9 @@ import {
   Award,
   BookOpen,
   CheckCircle2,
+  ChevronDown,
+  ChevronRight,
+  FolderPlus,
   Headphones,
   Lock,
   MessageSquare,
@@ -118,9 +121,164 @@ function MasteryRing({
   );
 }
 
+function UnitCard({
+  courseId,
+  unit,
+  isLast,
+}: {
+  courseId: number;
+  unit: UnitOverview;
+  isLast: boolean;
+}) {
+  const locked = !unit.isUnlocked;
+
+  return (
+    <div className="relative">
+      {!isLast && (
+        <div
+          className="hidden sm:block absolute left-9 top-16 bottom-[-24px] w-0.5 bg-[var(--border-hairline)]"
+          aria-hidden="true"
+        />
+      )}
+
+      <article
+        className={`studio-card rounded-2xl p-5 sm:p-6 transition-all ${
+          locked ? "opacity-65" : ""
+        }`}
+      >
+        <div className="flex flex-col sm:flex-row sm:items-start gap-4">
+          <MasteryRing
+            percent={unit.masteryScore}
+            label={`D${unit.orderIndex}`}
+            locked={locked}
+          />
+
+          <div className="flex-1 min-w-0 space-y-4">
+            <div className="flex flex-wrap items-start justify-between gap-2">
+              <div>
+                <div className="flex flex-wrap items-center gap-2 text-[11px] font-mono font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+                  <span>Day {unit.orderIndex}</span>
+                  {unit.orderIndex > 1 && (
+                    <span className="px-2 py-0.5 rounded bg-amber-500/12 text-amber-600 dark:text-amber-400 normal-case font-sans">
+                      Builds on Day 1
+                      {unit.orderIndex > 2 ? `–${unit.orderIndex - 1}` : ""}
+                    </span>
+                  )}
+                  {unit.checkpointPassed && (
+                    <span className="text-[var(--accent-emerald)]">
+                      · Mastered
+                    </span>
+                  )}
+                </div>
+                <h3 className="text-base sm:text-lg font-bold tracking-tight mt-0.5">
+                  {unit.title}
+                </h3>
+              </div>
+              {unit.checkpointPassed && (
+                <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-semibold bg-[var(--accent-emerald-soft)] text-[var(--accent-emerald)]">
+                  <Award className="w-3.5 h-3.5" /> Checkpoint Passed
+                </span>
+              )}
+            </div>
+
+            {unit.buildingTerms && unit.buildingTerms.length > 0 && (
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="text-[10px] font-bold uppercase tracking-wider text-[var(--text-muted)] mr-1">
+                  New Phrases:
+                </span>
+                {unit.buildingTerms.map((term) => (
+                  <span
+                    key={term}
+                    className="px-2.5 py-0.5 rounded-md bg-[var(--accent-emerald-soft)] text-[var(--accent-emerald)] font-mono text-[11px] font-semibold"
+                  >
+                    {term}
+                  </span>
+                ))}
+              </div>
+            )}
+
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5 text-xs">
+              <div className="p-3 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-hairline)]">
+                <span className="block font-semibold text-[var(--text-muted)] uppercase tracking-wider text-[10px] mb-1">
+                  Layman Starting Point
+                </span>
+                <p className="text-[var(--text-secondary)] leading-relaxed">
+                  {unit.laymanHook}
+                </p>
+              </div>
+              <div className="p-3 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-hairline)]">
+                <span className="block font-semibold text-[var(--accent-emerald)] uppercase tracking-wider text-[10px] mb-1">
+                  Professional Outcome
+                </span>
+                <p className="text-[var(--text-primary)] leading-relaxed">
+                  {unit.technicalGoal}
+                </p>
+              </div>
+            </div>
+
+            {locked ? (
+              <p className="text-xs text-[var(--text-muted)] flex items-center gap-1.5">
+                <Lock className="w-3.5 h-3.5" />
+                Pass Day {unit.orderIndex - 1}&apos;s Checkpoint (or complete
+                Stage 3) to unlock this Day.
+              </p>
+            ) : (
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2">
+                <StageActionPill
+                  href={`/courses/${courseId}/units/${unit.id}?mode=stage1`}
+                  id={`unit-${unit.id}-stage1`}
+                  label="1. Layman"
+                  sub="Intuition"
+                  done={unit.stage1Completed}
+                  icon={BookOpen}
+                />
+                <StageActionPill
+                  href={`/courses/${courseId}/units/${unit.id}?mode=stage2`}
+                  id={`unit-${unit.id}-stage2`}
+                  label="2. Precision"
+                  sub="Terms & Mic"
+                  done={unit.stage2Completed}
+                  icon={Zap}
+                />
+                <StageActionPill
+                  href={`/courses/${courseId}/units/${unit.id}?mode=stage3`}
+                  id={`unit-${unit.id}-stage3`}
+                  label="3. Dialogue"
+                  sub="AI Roleplay"
+                  done={unit.stage3Completed}
+                  icon={MessageSquare}
+                />
+                <StageActionPill
+                  href={`/courses/${courseId}/units/${unit.id}?mode=pimsleur`}
+                  id={`unit-${unit.id}-pimsleur`}
+                  label="Pimsleur"
+                  sub="Hands-Free"
+                  done={false}
+                  icon={Headphones}
+                  accent="sky"
+                />
+                <StageActionPill
+                  href={`/courses/${courseId}/units/${unit.id}?mode=checkpoint`}
+                  id={`unit-${unit.id}-checkpoint`}
+                  label="Checkpoint"
+                  sub="Unlock Next"
+                  done={unit.checkpointPassed}
+                  icon={ShieldCheck}
+                  accent="amber"
+                />
+              </div>
+            )}
+          </div>
+        </div>
+      </article>
+    </div>
+  );
+}
+
 export default function HomePage() {
   const [data, setData] = useState<OverviewPayload | null>(null);
   const [selectedCourseId, setSelectedCourseId] = useState<number | null>(null);
+  const [weekOverrides, setWeekOverrides] = useState<Record<string, boolean>>({});
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -170,6 +328,68 @@ export default function HomePage() {
     await loadOverview();
   };
 
+  // Group large courses (>6 Days) into 5-Day Weeks for effortless navigation
+  const useWeekGroups = Boolean(activeCourse && activeCourse.units.length > 6);
+  const weekGroups = (() => {
+    if (!activeCourse || !useWeekGroups) return [];
+    const groups: Array<{
+      weekNum: number;
+      startDay: number;
+      endDay: number;
+      units: UnitOverview[];
+      completedCount: number;
+      hasUnlocked: boolean;
+      isCurrentWeek: boolean;
+    }> = [];
+
+    // Find the learner's active frontier Day (last unlocked unit not yet passed, or last unlocked)
+    let activeUnitOrder = 1;
+    for (const u of activeCourse.units) {
+      if (u.isUnlocked) {
+        activeUnitOrder = u.orderIndex;
+        if (!u.checkpointPassed) break;
+      }
+    }
+
+    const perWeek = 5;
+    for (let i = 0; i < activeCourse.units.length; i += perWeek) {
+      const slice = activeCourse.units.slice(i, i + perWeek);
+      const startDay = slice[0].orderIndex;
+      const endDay = slice[slice.length - 1].orderIndex;
+      groups.push({
+        weekNum: Math.floor(i / perWeek) + 1,
+        startDay,
+        endDay,
+        units: slice,
+        completedCount: slice.filter((u) => u.checkpointPassed).length,
+        hasUnlocked: slice.some((u) => u.isUnlocked),
+        isCurrentWeek: activeUnitOrder >= startDay && activeUnitOrder <= endDay,
+      });
+    }
+    return groups;
+  })();
+
+  const isWeekExpanded = (courseId: number, weekNum: number, defaultOpen: boolean) => {
+    const key = `${courseId}-${weekNum}`;
+    if (key in weekOverrides) return weekOverrides[key];
+    return defaultOpen;
+  };
+
+  const toggleWeek = (courseId: number, weekNum: number, currentOpen: boolean) => {
+    const key = `${courseId}-${weekNum}`;
+    setWeekOverrides((prev) => ({ ...prev, [key]: !currentOpen }));
+  };
+
+  const setAllWeeks = (courseId: number, open: boolean) => {
+    setWeekOverrides((prev) => {
+      const next = { ...prev };
+      for (const wg of weekGroups) {
+        next[`${courseId}-${wg.weekNum}`] = open;
+      }
+      return next;
+    });
+  };
+
   return (
     <AppShell profile={data?.profile} dueReviews={data?.stats.dueReviews}>
       <div className="space-y-8">
@@ -180,7 +400,7 @@ export default function HomePage() {
               Fluency Curriculum Path
             </h1>
             <p className="text-sm text-[var(--text-secondary)] mt-1">
-              Turn raw docs, URLs, and talks into spoken technical mastery.
+              Turn raw docs, multi-URL tracks, and talks into spoken technical mastery.
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
@@ -224,7 +444,7 @@ export default function HomePage() {
           </div>
         </section>
 
-        {/* Optional Setup Hint Banner (subtle, high-craft) */}
+        {/* Optional Setup Hint Banner */}
         {data && !data.environment.hasOpenAiKey && (
           <div className="studio-surface rounded-2xl px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs">
             <div className="flex items-center gap-2.5 text-[var(--text-secondary)]">
@@ -270,7 +490,7 @@ export default function HomePage() {
                     </span>
                   </div>
                   <span className="block text-[11px] text-[var(--text-muted)] mt-0.5">
-                    {course.domain} · {course.unitCount} units
+                    {course.domain} · {course.unitCount} days
                   </span>
                 </button>
               );
@@ -308,9 +528,10 @@ export default function HomePage() {
                       </span>
                     )}
                     <span className="text-[var(--text-muted)]">
+                      {activeCourse.unitCount} Day{activeCourse.unitCount === 1 ? "" : "s"} ·{" "}
                       {activeCourse.sourceCount} source
                       {activeCourse.sourceCount === 1 ? "" : "s"} ·{" "}
-                      {activeCourse.termCount} lexicon terms
+                      {activeCourse.termCount} lexicon phrases
                     </span>
                   </div>
                   <h2 className="text-xl sm:text-2xl font-bold tracking-tight">
@@ -331,7 +552,15 @@ export default function HomePage() {
                   </div>
                 </div>
 
-                <div className="flex items-center gap-3 self-start">
+                <div className="flex flex-wrap items-center gap-2.5 self-start">
+                  <Link
+                    href={`/courses/new?expand=${activeCourse.id}`}
+                    id="expand-course-btn"
+                    className="btn-tactile inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold bg-[var(--accent-emerald-soft)] text-[var(--accent-emerald)] border border-teal-500/30 hover:opacity-90"
+                  >
+                    <FolderPlus className="w-3.5 h-3.5" />
+                    Add URLs / Expand
+                  </Link>
                   <MasteryRing
                     percent={activeCourse.avgMastery}
                     label={`${activeCourse.avgMastery}%`}
@@ -352,160 +581,103 @@ export default function HomePage() {
               </div>
             </div>
 
-            {/* Duolingo-Style Vertical Mastery Path */}
-            <div className="relative space-y-5">
-              {activeCourse.units.map((unit, idx) => {
-                const locked = !unit.isUnlocked;
-                const isLast = idx === activeCourse.units.length - 1;
-
-                return (
-                  <div key={unit.id} className="relative">
-                    {/* Vertical Path Connector */}
-                    {!isLast && (
-                      <div
-                        className="hidden sm:block absolute left-9 top-16 bottom-[-24px] w-0.5 bg-[var(--border-hairline)]"
-                        aria-hidden="true"
-                      />
-                    )}
-
-                    <article
-                      className={`studio-card rounded-2xl p-5 sm:p-6 transition-all ${
-                        locked ? "opacity-65" : ""
-                      }`}
+            {/* Week-Grouped Path for Large Courses (> 6 Days) */}
+            {useWeekGroups ? (
+              <div className="space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <span className="font-semibold text-[var(--text-muted)]">
+                    Organized into {weekGroups.length} weekly modules ({activeCourse.units.length} Days total)
+                  </span>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setAllWeeks(activeCourse.id, true)}
+                      className="text-xs font-semibold text-[var(--accent-emerald)] hover:underline"
                     >
-                      <div className="flex flex-col sm:flex-row sm:items-start gap-4">
-                        <MasteryRing
-                          percent={unit.masteryScore}
-                          label={`D${unit.orderIndex}`}
-                          locked={locked}
-                        />
+                      Expand All
+                    </button>
+                    <span className="text-[var(--text-muted)]">·</span>
+                    <button
+                      type="button"
+                      onClick={() => setAllWeeks(activeCourse.id, false)}
+                      className="text-xs font-semibold text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                    >
+                      Collapse All
+                    </button>
+                  </div>
+                </div>
 
-                        <div className="flex-1 min-w-0 space-y-4">
-                          <div className="flex flex-wrap items-start justify-between gap-2">
-                            <div>
-                              <div className="flex flex-wrap items-center gap-2 text-[11px] font-mono font-semibold uppercase tracking-wider text-[var(--text-muted)]">
-                                <span>Day {unit.orderIndex}</span>
-                                {unit.orderIndex > 1 && (
-                                  <span className="px-2 py-0.5 rounded bg-amber-500/12 text-amber-600 dark:text-amber-400 normal-case font-sans">
-                                    Builds on Day 1
-                                    {unit.orderIndex > 2
-                                      ? `–${unit.orderIndex - 1}`
-                                      : ""}
-                                  </span>
-                                )}
-                                {unit.checkpointPassed && (
-                                  <span className="text-[var(--accent-emerald)]">
-                                    · Mastered
-                                  </span>
-                                )}
-                              </div>
-                              <h3 className="text-base sm:text-lg font-bold tracking-tight mt-0.5">
-                                {unit.title}
-                              </h3>
-                            </div>
-                            {unit.checkpointPassed && (
-                              <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-semibold bg-[var(--accent-emerald-soft)] text-[var(--accent-emerald)]">
-                                <Award className="w-3.5 h-3.5" /> Checkpoint Passed
+                {weekGroups.map((wg) => {
+                  const open = isWeekExpanded(
+                    activeCourse.id,
+                    wg.weekNum,
+                    wg.isCurrentWeek
+                  );
+                  return (
+                    <div key={wg.weekNum} className="space-y-4">
+                      <button
+                        type="button"
+                        onClick={() => toggleWeek(activeCourse.id, wg.weekNum, open)}
+                        className={`w-full flex flex-wrap items-center justify-between gap-3 px-4 py-3.5 rounded-2xl border text-left transition-all ${
+                          wg.isCurrentWeek
+                            ? "bg-[var(--accent-emerald-soft)] border-[var(--accent-emerald)]"
+                            : "studio-card hover:border-[var(--border-strong)]"
+                        }`}
+                      >
+                        <div className="flex items-center gap-2.5">
+                          {open ? (
+                            <ChevronDown className="w-4 h-4 text-[var(--accent-emerald)]" />
+                          ) : (
+                            <ChevronRight className="w-4 h-4 text-[var(--text-muted)]" />
+                          )}
+                          <div>
+                            <span className="text-sm font-extrabold tracking-tight">
+                              Week {wg.weekNum} · Days {wg.startDay}–{wg.endDay}
+                            </span>
+                            {wg.isCurrentWeek && (
+                              <span className="ml-2 px-2 py-0.5 rounded bg-[var(--accent-emerald)] text-white text-[10px] font-bold uppercase tracking-wider">
+                                Current
                               </span>
                             )}
+                            <span className="block text-[11px] text-[var(--text-muted)] mt-0.5">
+                              {wg.units.map((u) => u.title).join(" · ")}
+                            </span>
                           </div>
-
-                          {/* Core Building-Block Phrases for this Day */}
-                          {unit.buildingTerms && unit.buildingTerms.length > 0 && (
-                            <div className="flex flex-wrap items-center gap-1.5">
-                              <span className="text-[10px] font-bold uppercase tracking-wider text-[var(--text-muted)] mr-1">
-                                New Phrases:
-                              </span>
-                              {unit.buildingTerms.map((term) => (
-                                <span
-                                  key={term}
-                                  className="px-2.5 py-0.5 rounded-md bg-[var(--accent-emerald-soft)] text-[var(--accent-emerald)] font-mono text-[11px] font-semibold"
-                                >
-                                  {term}
-                                </span>
-                              ))}
-                            </div>
-                          )}
-
-                          <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5 text-xs">
-                            <div className="p-3 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-hairline)]">
-                              <span className="block font-semibold text-[var(--text-muted)] uppercase tracking-wider text-[10px] mb-1">
-                                Layman Starting Point
-                              </span>
-                              <p className="text-[var(--text-secondary)] leading-relaxed">
-                                {unit.laymanHook}
-                              </p>
-                            </div>
-                            <div className="p-3 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-hairline)]">
-                              <span className="block font-semibold text-[var(--accent-emerald)] uppercase tracking-wider text-[10px] mb-1">
-                                Professional Outcome
-                              </span>
-                              <p className="text-[var(--text-primary)] leading-relaxed">
-                                {unit.technicalGoal}
-                              </p>
-                            </div>
-                          </div>
-
-                          {/* 3-Stage Ladder + Pimsleur + Checkpoint */}
-                          {locked ? (
-                            <p className="text-xs text-[var(--text-muted)] flex items-center gap-1.5">
-                              <Lock className="w-3.5 h-3.5" />
-                              Pass Unit {unit.orderIndex - 1}&apos;s Checkpoint (or complete
-                              Stage 3) to unlock this unit.
-                            </p>
-                          ) : (
-                            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2">
-                              <StageActionPill
-                                href={`/courses/${activeCourse.id}/units/${unit.id}?mode=stage1`}
-                                id={`unit-${unit.id}-stage1`}
-                                label="1. Layman"
-                                sub="Intuition"
-                                done={unit.stage1Completed}
-                                icon={BookOpen}
-                              />
-                              <StageActionPill
-                                href={`/courses/${activeCourse.id}/units/${unit.id}?mode=stage2`}
-                                id={`unit-${unit.id}-stage2`}
-                                label="2. Precision"
-                                sub="Terms & Mic"
-                                done={unit.stage2Completed}
-                                icon={Zap}
-                              />
-                              <StageActionPill
-                                href={`/courses/${activeCourse.id}/units/${unit.id}?mode=stage3`}
-                                id={`unit-${unit.id}-stage3`}
-                                label="3. Dialogue"
-                                sub="AI Roleplay"
-                                done={unit.stage3Completed}
-                                icon={MessageSquare}
-                              />
-                              <StageActionPill
-                                href={`/courses/${activeCourse.id}/units/${unit.id}?mode=pimsleur`}
-                                id={`unit-${unit.id}-pimsleur`}
-                                label="Pimsleur"
-                                sub="Hands-Free"
-                                done={false}
-                                icon={Headphones}
-                                accent="sky"
-                              />
-                              <StageActionPill
-                                href={`/courses/${activeCourse.id}/units/${unit.id}?mode=checkpoint`}
-                                id={`unit-${unit.id}-checkpoint`}
-                                label="Checkpoint"
-                                sub="Unlock Next"
-                                done={unit.checkpointPassed}
-                                icon={ShieldCheck}
-                                accent="amber"
-                              />
-                            </div>
-                          )}
                         </div>
-                      </div>
-                    </article>
-                  </div>
-                );
-              })}
-            </div>
+                        <span className="font-mono text-xs font-bold text-[var(--text-secondary)] shrink-0">
+                          {wg.completedCount}/{wg.units.length} mastered
+                        </span>
+                      </button>
+
+                      {open && (
+                        <div className="space-y-5 pl-0 sm:pl-2">
+                          {wg.units.map((unit, idx) => (
+                            <UnitCard
+                              key={unit.id}
+                              courseId={activeCourse.id}
+                              unit={unit}
+                              isLast={idx === wg.units.length - 1}
+                            />
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            ) : (
+              /* Direct Duolingo-Style Vertical Mastery Path (<= 6 Days) */
+              <div className="relative space-y-5">
+                {activeCourse.units.map((unit, idx) => (
+                  <UnitCard
+                    key={unit.id}
+                    courseId={activeCourse.id}
+                    unit={unit}
+                    isLast={idx === activeCourse.units.length - 1}
+                  />
+                ))}
+              </div>
+            )}
           </div>
         )}
       </div>

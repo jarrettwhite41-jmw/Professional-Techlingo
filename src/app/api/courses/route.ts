@@ -13,6 +13,8 @@ import {
 import { extractAiKeyOverrides, generateCourseSyllabus } from "@/lib/ai";
 import { getOrCreateProfile } from "@/lib/srs";
 
+export const maxDuration = 60;
+
 export async function GET() {
   try {
     const db = await getDb();

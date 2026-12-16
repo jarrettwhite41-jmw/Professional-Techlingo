@@ -467,9 +467,190 @@ ${sampleText}`;
     return { syllabus, usedAi: true };
   }
 
-  // Deterministic local fallback when no OpenAI key is configured yet
+  // Deterministic local fallback when no AI key is configured yet
   return {
     syllabus: buildFallbackSyllabus(params),
+    usedAi: false,
+  };
+}
+
+/**
+ * Ensures EVERY source in a wave gets a fair, balanced slice of characters
+ * so later URLs/docs are never silently truncated away.
+ */
+export function buildBalancedWaveExcerpt(
+  sources: Array<{ title: string; sourceType: string; rawText: string }>,
+  maxTotalChars = 36000
+): string {
+  if (sources.length === 0) return "";
+  const perSourceBudget = Math.max(
+    1800,
+    Math.floor(maxTotalChars / sources.length)
+  );
+
+  return sources
+    .map((src) => {
+      const clean = src.rawText.trim();
+      let excerpt = clean;
+      if (clean.length > perSourceBudget) {
+        const headLen = Math.floor(perSourceBudget * 0.65);
+        const tailLen = Math.floor(perSourceBudget * 0.3);
+        excerpt = `${clean.slice(0, headLen)}\n\n[...middle section condensed...]\n\n${clean.slice(
+          clean.length - tailLen
+        )}`;
+      }
+      return `=== SOURCE: ${src.title} (${src.sourceType}) ===\n${excerpt}`;
+    })
+    .join("\n\n");
+}
+
+/**
+ * WAVE SYLLABUS GENERATOR (for Massive Multi-URL Courses & Expand Course):
+ * Generates a cumulative wave of 2–5 progressive Days starting at `startDayNumber`,
+ * carrying forward earlier unit titles and lexicon terms without duplicates.
+ */
+export async function generateSyllabusWave(params: {
+  sources: Array<{ title: string; sourceType: string; rawText: string }>;
+  requestedTitle?: string;
+  targetPersona: string;
+  targetAudience: string;
+  startDayNumber: number;
+  targetUnitsCount: number;
+  existingUnitTitles: string[];
+  existingTerms: string[];
+  isFirstWave: boolean;
+  waveNumber: number;
+  totalWaves: number;
+  apiKeyOverride?: AiKeyOverrides | string | null;
+  preferredModel?: string | null;
+}): Promise<{ syllabus: GeneratedSyllabus; usedAi: boolean }> {
+  const client = resolveAiBackend(params.apiKeyOverride, params.preferredModel);
+  const unitCount = Math.max(1, Math.min(6, Math.round(params.targetUnitsCount)));
+  const endDayNumber = params.startDayNumber + unitCount - 1;
+  const balancedExcerpt = buildBalancedWaveExcerpt(params.sources, 36000);
+  const sourceTitles = params.sources.map((s) => s.title);
+
+  if (client) {
+    const priorContext =
+      params.existingUnitTitles.length > 0 || params.existingTerms.length > 0
+        ? `\nCONTINUATION CONTEXT (THIS IS WAVE ${params.waveNumber} OF ${params.totalWaves}):
+- Already covered Days: ${params.existingUnitTitles
+            .map((t, i) => `Day ${i + 1}: ${t}`)
+            .join(" | ")}
+- Already taught building-block terms (DO NOT REPEAT OR DUPLICATE THESE IN THE NEW LEXICON): ${params.existingTerms
+            .slice(-60)
+            .join(", ")}
+- Your job is to continue seamlessly from Day ${params.startDayNumber} through Day ${endDayNumber}, teaching NEW concepts from THIS wave's source material while building cumulatively on top of the earlier Days!`
+        : `\nTHIS IS WAVE 1 OF ${params.totalWaves}: Start from foundational intuition on Day 1 and build step by step through Day ${endDayNumber}.`;
+
+    const systemPrompt = `You are a master language-acquisition curriculum designer (combining Pimsleur's gradual cumulative speech building with Duolingo's structured daily path) for Professional-Techlingo.
+Your mission: Turn this wave's technical/professional source material into progressive Days ${params.startDayNumber} through ${endDayNumber} of a massive cumulative fluency track.
+${priorContext}
+
+Pacing Rules:
+- Generate EXACTLY ${unitCount} progressive Units with "orderIndex" numbered ${params.startDayNumber} through ${endDayNumber}.
+- Cover ALL sources provided in this wave—do not ignore later sources!
+- Keep each Day digestible: introduce ~3 NEW core "building-block" phrases per Day (~${unitCount * 3} new lexicon phrases total, ZERO duplicates of already-taught terms).
+- Each unit's "sourceExcerpt" must contain a dense 2–4 sentence factual synthesis grounded directly in this wave's sources.
+
+Return ONLY valid JSON matching this exact shape:
+{
+  "title": "${params.isFirstWave ? "Compelling concise overall course title" : params.requestedTitle || "Course Title"}",
+  "description": "2-sentence overview of the cumulative verbal fluency journey",
+  "domain": "Short domain label (e.g. Palantir Foundry, Cloud Architecture, Quantitative Finance)",
+  "accentToken": "emerald" | "amber" | "sky" | "teal",
+  "units": [
+    {
+      "orderIndex": ${params.startDayNumber},
+      "title": "Conversational Day/Unit title (3-6 words)",
+      "summary": "1-sentence summary of what you'll be able to talk through naturally",
+      "laymanHook": "Plain-English intuitive hook describing the real workplace moment",
+      "technicalGoal": "What the learner will comfortably say aloud by the end of this Day",
+      "sourceExcerpt": "Dense 2-4 sentence factual excerpt synthesized directly from this wave's source material"
+    }
+  ],
+  "lexicon": [
+    {
+      "unitOrderIndex": ${params.startDayNumber},
+      "term": "Exact professional building-block term or short phrase (not already taught)",
+      "phoneticHint": "Pronunciation guide for tricky acronyms/terms, or empty string",
+      "laymanEquivalent": "How a casual non-expert says this in everyday conversation",
+      "technicalDefinition": "Accurate, concise explanation grounded in the source",
+      "proUsageExample": "A natural spoken sentence (with contractions, conversational cadence) a ${params.targetPersona} would actually say aloud to ${params.targetAudience}"
+    }
+  ]
+}`;
+
+    const userPrompt = `Target Persona: ${params.targetPersona}
+Target Audience: ${params.targetAudience}
+Requested Course Title (optional): ${params.requestedTitle || "Auto-generate"}
+Wave ${params.waveNumber} of ${params.totalWaves} · Generating Days ${params.startDayNumber}–${endDayNumber}
+Sources in This Wave (${sourceTitles.length}): ${sourceTitles.join(" | ")}
+
+WAVE SOURCE MATERIAL:
+${balancedExcerpt}`;
+
+    const syllabus = await callJsonModel<GeneratedSyllabus>(
+      client,
+      getFastModel(params.preferredModel),
+      systemPrompt,
+      userPrompt
+    );
+
+    // Normalize orderIndex strictly to startDayNumber..endDayNumber so waves stay contiguous
+    const normalizedUnits = (syllabus.units || []).slice(0, unitCount).map((u, idx) => ({
+      ...u,
+      orderIndex: params.startDayNumber + idx,
+    }));
+
+    const validOrderSet = new Set(normalizedUnits.map((u) => u.orderIndex));
+    const normalizedLexicon = (syllabus.lexicon || []).map((item, idx) => {
+      const targetOrder = validOrderSet.has(item.unitOrderIndex)
+        ? item.unitOrderIndex
+        : params.startDayNumber + (idx % Math.max(1, normalizedUnits.length));
+      return {
+        ...item,
+        unitOrderIndex: targetOrder,
+      };
+    });
+
+    return {
+      syllabus: {
+        ...syllabus,
+        units: normalizedUnits,
+        lexicon: normalizedLexicon,
+      },
+      usedAi: true,
+    };
+  }
+
+  // Deterministic local fallback for wave generation
+  const baseFallback = buildFallbackSyllabus({
+    combinedText: balancedExcerpt,
+    sourceTitles,
+    requestedTitle: params.requestedTitle,
+    targetPersona: params.targetPersona,
+    targetAudience: params.targetAudience,
+  });
+
+  const existingLower = new Set(params.existingTerms.map((t) => t.toLowerCase()));
+  const waveUnits = baseFallback.units.slice(0, unitCount).map((u, idx) => ({
+    ...u,
+    orderIndex: params.startDayNumber + idx,
+  }));
+  const waveLexicon = baseFallback.lexicon
+    .filter((l) => !existingLower.has(l.term.toLowerCase()))
+    .map((l, idx) => ({
+      ...l,
+      unitOrderIndex: params.startDayNumber + (idx % Math.max(1, waveUnits.length)),
+    }));
+
+  return {
+    syllabus: {
+      ...baseFallback,
+      units: waveUnits,
+      lexicon: waveLexicon,
+    },
     usedAi: false,
   };
 }

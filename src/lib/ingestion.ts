@@ -265,7 +265,7 @@ export async function crawlDocsSection(
   seedUrl: string,
   maxPages = 4
 ): Promise<ExtractedSource[]> {
-  const limit = Math.max(1, Math.min(6, maxPages));
+  const limit = Math.max(1, Math.min(10, maxPages));
   const first = await fetchAndParseUrl(seedUrl);
   const results: ExtractedSource[] = [first.source];
   if (limit === 1) return results;
