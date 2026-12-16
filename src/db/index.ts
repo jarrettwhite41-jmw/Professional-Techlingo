@@ -114,17 +114,33 @@ async function createAndInitDb(): Promise<AppDb> {
   const databaseUrl = process.env.DATABASE_URL?.trim();
 
   if (databaseUrl) {
+    const isLocal =
+      databaseUrl.includes("localhost") || databaseUrl.includes("127.0.0.1");
+
     const pool =
       globalThis.__techlingoPgPool ??
       new Pool({
         connectionString: databaseUrl,
-        ssl:
-          databaseUrl.includes("localhost") || databaseUrl.includes("127.0.0.1")
-            ? undefined
-            : { rejectUnauthorized: false },
+        max: 3,
+        idleTimeoutMillis: 20_000,
+        connectionTimeoutMillis: 10_000,
+        ssl: isLocal ? undefined : { rejectUnauthorized: false },
       });
     globalThis.__techlingoPgPool = pool;
-    await pool.query(INIT_SQL);
+
+    const client = await pool.connect();
+    try {
+      await client.query("BEGIN");
+      await client.query("SELECT pg_advisory_xact_lock(73241901)");
+      await client.query(INIT_SQL);
+      await client.query("COMMIT");
+    } catch (err) {
+      await client.query("ROLLBACK").catch(() => {});
+      throw err;
+    } finally {
+      client.release();
+    }
+
     const db = drizzlePg(pool, { schema });
     await seedInitialData(db);
     return db;
@@ -146,10 +162,15 @@ export async function getDb(): Promise<AppDb> {
     return globalThis.__techlingoDb;
   }
   if (!globalThis.__techlingoInitPromise) {
-    globalThis.__techlingoInitPromise = createAndInitDb().then((db) => {
-      globalThis.__techlingoDb = db;
-      return db;
-    });
+    globalThis.__techlingoInitPromise = createAndInitDb()
+      .then((db) => {
+        globalThis.__techlingoDb = db;
+        return db;
+      })
+      .catch((err) => {
+        globalThis.__techlingoInitPromise = undefined;
+        throw err;
+      });
   }
   return globalThis.__techlingoInitPromise;
 }
